@@ -34,7 +34,7 @@ PartyBox is a **star topology**. One host owns the game; every phone is a dumb-i
 | | Target | Runs on |
 |---|---|---|
 | **Host** | `PartyBox` | Apple TV (tvOS 26) **or** Mac (macOS 26) — one target, two platforms |
-| **Controller** | `PartyBox Controller` | PartyPad on iPhone (iOS 26), portrait only |
+| **Controller** | `PartyBox Controller` | PartyPad on iPhone (iOS 27.0 or later), portrait only |
 
 Facts worth knowing before you start:
 
@@ -56,8 +56,9 @@ Facts worth knowing before you start:
 
 ### Toolchain
 
-- **Xcode 26.3 or newer** (this repo was built with Xcode 26.3 / build 17C529, Swift 6.2.4).
-  Verify: `xcodebuild -version && swift --version`
+- **Xcode with the iOS 27.0 SDK or later** to build PartyPad. Check the selected SDK with
+  `xcrun --sdk iphoneos --show-sdk-version`. To run the controller tests locally, install an
+  iOS 27.0 or later simulator runtime supporting iPhone in Xcode’s Components settings.
 - Network access on first build — Swift Package Manager resolves `pointfreeco/swift-dependencies` (pinned
   to exactly `1.10.0`) plus its transitive dependencies and downloads the Sentry xcframework from GitHub Releases.
 - A **paid Apple Developer Program** membership. You will be installing on real hardware and, most likely,
@@ -65,18 +66,17 @@ Facts worth knowing before you start:
 
 ### Hardware and OS floors
 
-These are hard floors. The networking layer uses the Swift-native Network framework types
-(`NetworkListener`, `NetworkBrowser`, `Coder`) introduced in the 26.x SDKs, so **there is no
-back-deployment path**.
+PartyNet supports iOS, tvOS, and macOS 26.0 using the Swift-native Network framework.
+PartyPad sets its own iPhone deployment target at iOS 27.0.
 
 | Device | Minimum OS | Notes |
 |---|---|---|
 | Apple TV | **tvOS 26.0** | Apple TV 4K recommended. Ethernet strongly recommended (see §5). |
 | Mac (as host) | **macOS 26.0 (Tahoe)** | Compiles on older macOS, but the built app **will not launch**. Check with `sw_vers`. |
-| iPhone | **iOS 26.0** | iPhone only — the controller target is `TARGETED_DEVICE_FAMILY = 1`. No iPad. |
+| iPhone | **iOS 27.0** | iPhone only — the controller target is `TARGETED_DEVICE_FAMILY = 1`. No iPad. |
 
-> **If your Mac is on macOS 15 or earlier**, you can still build and ship to an Apple TV and to iPhones.
-> You just can't use the Mac itself as the host. Use §5 (Apple TV) and skip §6.
+> To play using an Apple TV as the host, follow §5. To use a Mac running macOS 26.0 or later
+> as the host, follow §6.
 
 ### Network
 

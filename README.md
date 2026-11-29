@@ -23,13 +23,13 @@ The [release guide](docs/RELEASE.md) covers TestFlight uploads and Sentry symbol
 | Target | Product | Platforms |
 |---|---|---|
 | `PartyBox` | The host app | tvOS 26+ **and** macOS 26+ (one target, native on both) |
-| `PartyBox Controller` | PartyPad, the iPhone controller | iOS 26+, iPhone only, portrait |
+| `PartyBox Controller` | PartyPad, the iPhone controller | iOS 27.0+, iPhone only, portrait |
 | `PartyNet` | Local Swift package | The shared transport, used by both apps |
 | `PartyGames` | Library target in `PartyNet/` | Game implementations and headless macOS tests, used by the host |
 
-Requires **Xcode 26.3+** / Swift 6.2. The transport is built on the Swift-native Network framework API
-(`NetworkListener`, `NetworkBrowser`, `Coder`) from the 26.x SDKs, so there is no back-deployment below
-tvOS/iOS/macOS 26.
+Building PartyPad requires Xcode with the **iOS 27.0 SDK or later**. Running its simulator tests
+also requires an iOS 27.0 or later runtime with an iPhone device type. The shared PartyNet package
+supports iOS, tvOS, and macOS 26.0 and can be built with Xcode 26.3 and Swift 6.2.
 
 ## How it works
 
@@ -52,7 +52,7 @@ scripts/verify.sh      Automated build, test, sanitizer and soak suite
 
 ## Verification automation
 
-GitHub Actions runs Bash syntax checks, ShellCheck, the golden recording and distribution script tests,
+GitHub Actions runs Bash syntax checks, ShellCheck, the golden recording, distribution, and simulator selection tests,
 and JSON validation on Linux for pull requests and pushes to `main`. Changes under `PartyNet/` or to
 `.github/workflows/party-net-tests.yml` also run the Swift package tests on a hosted macOS runner,
 including gameplay, protocol policies, and the UDP queue limit. The hosted selection skips the

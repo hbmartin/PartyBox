@@ -1,8 +1,8 @@
 # TestFlight releases
 
-Release from a Mac with Xcode 26.3 or newer, the iOS and tvOS SDKs installed, and
-the release account signed in under **Xcode → Settings → Accounts**. The account
-must be allowed to sign and upload builds for the Apple Developer team.
+Install the iOS 27.0 SDK or later and the tvOS SDK in Xcode on the release Mac.
+PartyPad TestFlight builds require an iPhone running iOS 27.0 or later. Sign in under
+**Xcode → Settings → Accounts** with an account that can sign and upload builds for the Apple Developer team.
 
 ## One-time setup
 

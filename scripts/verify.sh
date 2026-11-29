@@ -79,26 +79,13 @@ run_xcode() {
     return "$status"
 }
 
-create_simulator() {
-    local platform=$1 family=$2 selection runtime device_type
-    selection="$(xcrun simctl list runtimes --json | jq -r --arg platform "$platform" --arg family "$family" '
-        [.runtimes[] | select(.isAvailable and (.identifier | contains($platform)))]
-        | sort_by(.version | split(".") | map(tonumber)) | reverse
-        | first(.[] | .identifier as $runtime | .supportedDeviceTypes[]?
-                | select(.productFamily == $family) | [$runtime, .identifier] | @tsv) // empty
-    ')" || return 1
-    [[ -n "$selection" ]] || { echo "No available $platform runtime supports a $family simulator." >&2; return 1; }
-    IFS=$'\t' read -r runtime device_type <<< "$selection"
-    xcrun simctl create "PartyBox Verify $family $$" "$device_type" "$runtime"
-}
-
 ensure_ios_destination() {
     if [[ -n "$IOS_DESTINATION" ]]; then return; fi
     if [[ -n "${PARTYBOX_IOS_DESTINATION:-}" ]]; then
         IOS_DESTINATION="$PARTYBOX_IOS_DESTINATION"
         return
     fi
-    IOS_UDID="$(create_simulator iOS iPhone)"
+    IOS_UDID="$(/bin/bash "$ROOT_DIR/scripts/create-verification-simulator.sh" iOS)"
     xcrun simctl boot "$IOS_UDID"
     xcrun simctl bootstatus "$IOS_UDID" -b
     IOS_DESTINATION="platform=iOS Simulator,id=$IOS_UDID"
@@ -110,7 +97,7 @@ ensure_tvos_destination() {
         TVOS_DESTINATION="$PARTYBOX_TVOS_DESTINATION"
         return
     fi
-    TVOS_UDID="$(create_simulator tvOS 'Apple TV')"
+    TVOS_UDID="$(/bin/bash "$ROOT_DIR/scripts/create-verification-simulator.sh" tvOS)"
     xcrun simctl boot "$TVOS_UDID"
     xcrun simctl bootstatus "$TVOS_UDID" -b
     TVOS_DESTINATION="platform=tvOS Simulator,id=$TVOS_UDID"
@@ -144,6 +131,7 @@ fault_control() {
 }
 
 normal() {
+    run_logged simulator-selection /bin/bash "$ROOT_DIR/scripts/tests/simulator-selection-test.sh"
     run_logged golden-recording-safety /bin/bash "$ROOT_DIR/scripts/tests/record-goldens-test.sh"
     run_logged partynet-tests swift test --package-path "$ROOT_DIR/PartyNet"
     run_logged partynet-release-tests swift test --package-path "$ROOT_DIR/PartyNet" -c release
