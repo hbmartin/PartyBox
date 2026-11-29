@@ -89,20 +89,24 @@ run_xcode() {
 }
 
 boot_owned_simulator() {
-    local udid_variable=$1 selection=$2 family name build udid booted_build
+    local udid_variable=$1 selection=$2 family name expected_builds udid booted_build
     family="$(jq -er '.family' <<< "$selection")"
-    build="$(jq -er '.build' <<< "$selection")"
+    expected_builds="$(jq -er '.builds | join(", ")' <<< "$selection")"
     name="PartyBox Verify $family ${ARTIFACT_DIR##*/}"
     udid="$(create_verification_simulator "$name" "$selection")"
     # Record ownership before logging or booting so the exit trap covers either failure.
     printf -v "$udid_variable" '%s' "$udid"
-    printf '%s (runtime build %s, UDID %s)\n' "$name" "$build" "$udid" | tee -a "$ARTIFACT_DIR/simulators.log"
+    printf '%s (expected runtime builds %s, UDID %s)\n' "$name" "$expected_builds" "$udid" | tee -a "$ARTIFACT_DIR/simulators.log"
     xcrun simctl boot "$udid"
     xcrun simctl bootstatus "$udid" -b
     # CoreSimulator can resolve the shared runtime identifier again at boot.
-    booted_build="$(xcrun simctl getenv "$udid" SIMULATOR_RUNTIME_BUILD_VERSION)"
-    if [[ $booted_build != "$build" ]]; then
-        echo "$name ($udid) booted build $booted_build. Expected $build. Check the selected Xcode runtime mapping." >&2
+    if ! booted_build="$(xcrun simctl getenv "$udid" SIMULATOR_RUNTIME_BUILD_VERSION)"; then
+        echo "Cannot read SIMULATOR_RUNTIME_BUILD_VERSION for $name ($udid). Expected: $expected_builds." >&2
+        return 1
+    fi
+    printf '%s (booted runtime build %s, UDID %s)\n' "$name" "$booted_build" "$udid" | tee -a "$ARTIFACT_DIR/simulators.log"
+    if ! jq -e --arg build "$booted_build" '.builds | index($build) != null' <<< "$selection" >/dev/null; then
+        echo "$name ($udid) booted build $booted_build. Expected: $expected_builds. Check the selected Xcode runtime mapping." >&2
         return 1
     fi
 }
@@ -169,9 +173,11 @@ normal() {
             -only-testing:PartyGamesTests \
             -resultBundlePath "$ARTIFACT_DIR/tvos-partygames.xcresult" test
     )
-    delete_owned_simulator "$TVOS_UDID"
-    TVOS_UDID=""
-    TVOS_DESTINATION=""
+    if [[ -n $TVOS_UDID ]]; then
+        delete_owned_simulator "$TVOS_UDID"
+        TVOS_UDID=""
+        TVOS_DESTINATION=""
+    fi
     ensure_ios_destination
     start_fault_rig
     run_xcode ios-normal -project "$PROJECT" \
