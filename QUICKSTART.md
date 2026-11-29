@@ -56,6 +56,8 @@ Facts worth knowing before you start:
 
 ### Toolchain
 
+- **Xcode 26.3 or newer** to build the PartyBox host for Apple TV or Mac. Xcode 26.3 includes the
+  tvOS and macOS SDKs for the host. Follow §5 for Apple TV or §6 for a Mac host.
 - **Xcode with the iOS 27.0 SDK or later** to build PartyPad. Check the selected SDK with
   `xcrun --sdk iphoneos --show-sdk-version`. To run the controller tests locally, install an
   iOS 27.0 or later simulator runtime supporting iPhone in Xcode’s Components settings.

@@ -59,6 +59,15 @@ including gameplay, protocol policies, and the UDP queue limit. The hosted selec
 `NetworkIntegrationTests` suite. On a development Mac, `scripts/verify.sh normal` runs the complete
 PartyNet package in Debug and Release, plus the Apple app and simulator tests.
 
+Verification selects the newest installed runtime that meets the deployment target and supports
+the required device family. Xcode can support a simulator runtime newer than its SDK. For example,
+Xcode 16.2 paired the iOS 18.2 SDK with the iOS 18.3 runtime for iPhone 16e.
+[Apple’s Xcode 16.2 release notes](https://developer.apple.com/documentation/xcode-release-notes/xcode-16_2-release-notes)
+
+When several builds share a runtime identifier, verification uses the active SDK’s mapped build if
+it is installed. Otherwise it chooses a model supported by every build in that group. The run
+records the build CoreSimulator actually booted in `simulators.log`.
+
 On a development Mac, `scripts/verify.sh normal` is enforced by the project-local Codex `Stop` hook
 after relevant source, test, project, configuration, asset, or verification-harness edits. A
 `PostToolUse` hook records files changed through `apply_patch`; documentation-only turns are skipped,
