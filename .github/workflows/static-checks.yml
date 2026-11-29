@@ -35,6 +35,9 @@ jobs:
       - name: Test distribution workflow
         run: bash scripts/tests/distribute-test.sh
 
+      - name: Test simulator selection
+        run: bash scripts/tests/simulator-selection-test.sh
+
       - name: Validate JSON configuration and test plans
         run: |
           while IFS= read -r -d '' document; do

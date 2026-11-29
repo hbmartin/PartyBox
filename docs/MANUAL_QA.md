@@ -44,8 +44,8 @@ xcrun devicectl list devices
 Minimum smoke-test setup:
 
 - One Apple TV running tvOS 26 or later.
-- One iPhone running iOS 26 or later.
-- One Mac running Xcode 26.3 or later and signed into the development team.
+- One iPhone running iOS 27.0 or later.
+- One Mac signed into the development team in Xcode, with the iOS 27.0 SDK or later installed.
 - A LAN shared by the Mac, Apple TV, and iPhone, with client isolation disabled.
 
 Recommended regression setup:
