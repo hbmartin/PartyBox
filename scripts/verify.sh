@@ -11,11 +11,13 @@ mkdir -p "$ARTIFACT_DIR"
 ARTIFACT_DIR="$(cd "$ARTIFACT_DIR" && pwd)"
 readonly ARTIFACT_DIR
 readonly PROJECT="$ROOT_DIR/PartyBox.xcodeproj"
+# shellcheck source=/dev/null
+source "$ROOT_DIR/scripts/create-verification-simulator.sh"
 
 IOS_UDID=""
 TVOS_UDID=""
-IOS_DESTINATION=""
-TVOS_DESTINATION=""
+IOS_DESTINATION="${PARTYBOX_IOS_DESTINATION:-}"
+TVOS_DESTINATION="${PARTYBOX_TVOS_DESTINATION:-}"
 FAULT_PID=""
 FAULT_READY=""
 FAULT_ADDRESS=""
@@ -56,6 +58,13 @@ case "$PROFILE" in
     *) usage; exit 2 ;;
 esac
 
+project_json="$(plutil -convert json -o - "$PROJECT/project.pbxproj")"
+IOS_SELECTION="$(prepare_verification_platform iOS "$IOS_DESTINATION" "$PROFILE" "$project_json")"
+TVOS_SELECTION=""
+if [[ $PROFILE == normal || $PROFILE == all ]]; then
+    TVOS_SELECTION="$(prepare_verification_platform tvOS "$TVOS_DESTINATION" "$PROFILE" "$project_json")"
+fi
+
 run_logged() {
     local label=$1
     shift
@@ -79,27 +88,34 @@ run_xcode() {
     return "$status"
 }
 
+boot_owned_simulator() {
+    local udid_variable=$1 selection=$2 family name build udid booted_build
+    family="$(jq -er '.family' <<< "$selection")"
+    build="$(jq -er '.build' <<< "$selection")"
+    name="PartyBox Verify $family ${ARTIFACT_DIR##*/}"
+    udid="$(create_verification_simulator "$name" "$selection")"
+    # Record ownership before logging or booting so the exit trap covers either failure.
+    printf -v "$udid_variable" '%s' "$udid"
+    printf '%s (runtime build %s, UDID %s)\n' "$name" "$build" "$udid" | tee -a "$ARTIFACT_DIR/simulators.log"
+    xcrun simctl boot "$udid"
+    xcrun simctl bootstatus "$udid" -b
+    # CoreSimulator can resolve the shared runtime identifier again at boot.
+    booted_build="$(xcrun simctl getenv "$udid" SIMULATOR_RUNTIME_BUILD_VERSION)"
+    if [[ $booted_build != "$build" ]]; then
+        echo "$name ($udid) booted build $booted_build. Expected $build. Check the selected Xcode runtime mapping." >&2
+        return 1
+    fi
+}
+
 ensure_ios_destination() {
     if [[ -n "$IOS_DESTINATION" ]]; then return; fi
-    if [[ -n "${PARTYBOX_IOS_DESTINATION:-}" ]]; then
-        IOS_DESTINATION="$PARTYBOX_IOS_DESTINATION"
-        return
-    fi
-    IOS_UDID="$(/bin/bash "$ROOT_DIR/scripts/create-verification-simulator.sh" iOS)"
-    xcrun simctl boot "$IOS_UDID"
-    xcrun simctl bootstatus "$IOS_UDID" -b
+    boot_owned_simulator IOS_UDID "$IOS_SELECTION"
     IOS_DESTINATION="platform=iOS Simulator,id=$IOS_UDID"
 }
 
 ensure_tvos_destination() {
     if [[ -n "$TVOS_DESTINATION" ]]; then return; fi
-    if [[ -n "${PARTYBOX_TVOS_DESTINATION:-}" ]]; then
-        TVOS_DESTINATION="$PARTYBOX_TVOS_DESTINATION"
-        return
-    fi
-    TVOS_UDID="$(/bin/bash "$ROOT_DIR/scripts/create-verification-simulator.sh" tvOS)"
-    xcrun simctl boot "$TVOS_UDID"
-    xcrun simctl bootstatus "$TVOS_UDID" -b
+    boot_owned_simulator TVOS_UDID "$TVOS_SELECTION"
     TVOS_DESTINATION="platform=tvOS Simulator,id=$TVOS_UDID"
 }
 
