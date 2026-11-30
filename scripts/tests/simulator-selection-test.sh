@@ -59,6 +59,12 @@ cp "$tmp_dir/all.json" "$tmp_dir/inventory"
 echo '{}' > "$tmp_dir/matches"
 for sdk in iphoneos iphonesimulator appletvos appletvsimulator; do echo 27.2 > "$tmp_dir/sdks/$sdk"; done
 
+# verify.sh requires plutil for the live fault rig. Preflight itself must not invoke it.
+cat > "$tmp_dir/bin/plutil" <<'STUB'
+#!/bin/bash
+echo "Unexpected plutil arguments: $*" >&2
+exit 2
+STUB
 cat > "$tmp_dir/bin/xcrun" <<'STUB'
 #!/bin/bash
 set -eu
