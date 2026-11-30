@@ -1,19 +1,49 @@
 #!/bin/bash
 set -euo pipefail
 
-deployment_target() {
-    local target=$1 configuration=$2 setting=$3 minimum
-    if ! minimum="$(jq -er --arg target "$target" --arg config "$configuration" --arg setting "$setting" '
-        .objects as $objects
-        | .objects[] | select(.isa == "PBXNativeTarget" and .name == $target)
-        | $objects[.buildConfigurationList].buildConfigurations[] | $objects[.]
-        | select(.name == $config) | .buildSettings[$setting] | strings
-        | select(test("^[0-9]+(\\.[0-9]+){0,2}$"))
-    ')"; then
-        echo "Cannot read $setting for $target ($configuration) in project.pbxproj." >&2
+verification_test_targets() {
+    local root=$1 app=$2 profile=$3 plan
+    local -a plans files
+    case "$profile" in
+        normal|create) plans=(Normal) ;;
+        asan) plans=(ASan) ;;
+        tsan) plans=(TSan) ;;
+        soak) plans=(Soak) ;;
+        all)
+            plans=(Normal)
+            if [[ $app == 'PartyBox Controller' ]]; then plans+=(ASan TSan Soak); fi ;;
+        *) echo "Unknown verification profile: $profile" >&2; return 1 ;;
+    esac
+    files=()
+    for plan in "${plans[@]}"; do
+        files+=("$root/TestPlans/${app// /}-$plan.xctestplan")
+    done
+    jq -scr --arg app "$app" '
+        [$app, (.[] | .testTargets[] | select(.enabled != false)
+            | .target.name // error("Missing enabled test target name"))] | unique[]' "${files[@]}"
+}
+
+# Ask Xcode once for the exact targets. Scheme-wide settings can include disabled test bundles.
+deployment_floor() {
+    local project=$1 sdk=$2 configuration=$3 setting=$4 targets=$5 package_floor=${6:-}
+    local target settings
+    local -a args=()
+    while IFS= read -r target; do args+=(-target "$target"); done <<< "$targets"
+    if ! settings="$(xcodebuild -project "$project" "${args[@]}" -configuration "$configuration" \
+        -sdk "$sdk" -disableAutomaticPackageResolution -showBuildSettings -json)"; then
+        echo "Cannot query $setting for ${targets//$'\n'/, } ($configuration, $sdk)." >&2
         return 1
     fi
-    printf '%s\n' "$minimum"
+    jq -er --arg targets "$targets" --arg setting "$setting" --arg context "$configuration, $sdk" \
+        --arg package "$package_floor" '
+        def version($target):
+            if type == "string" and test("^[0-9]+(\\.[0-9]+){0,2}$") then .
+            else "Cannot resolve \($setting) for \($target) (\($context)).\n" | halt_error(1) end;
+        INDEX(.[]; .target) as $settings
+        | [($targets | split("\n")[]) as $target | $settings[$target].buildSettings[$setting] | version($target)]
+        + [select($package != "") | $package | version("PartyNet")]
+        | max_by((split(".") | map(tonumber)) + [0, 0] | .[:3])
+    ' <<< "$settings"
 }
 
 require_sdk() {
@@ -33,8 +63,8 @@ require_sdk() {
 
 # Print the selected runtime and device together. An explicit destination needs only SDK checks.
 prepare_verification_platform() {
-    local platform=$1 destination=$2 profile=$3 project_json=$4
-    local target setting family device_sdk simulator_sdk debug_floor release_floor sdk_version mapped_build
+    local platform=$1 destination=$2 profile=$3 root=$4
+    local target setting family device_sdk simulator_sdk debug_sdk debug_floor release_floor sdk_version mapped_build targets package_floor
     case "$platform" in
         iOS) target='PartyBox Controller'; setting=IPHONEOS_DEPLOYMENT_TARGET; family=iPhone
              device_sdk=iphoneos; simulator_sdk=iphonesimulator ;;
@@ -42,20 +72,32 @@ prepare_verification_platform() {
               device_sdk=appletvos; simulator_sdk=appletvsimulator ;;
         *) echo "Unknown verification platform: $platform" >&2; return 2 ;;
     esac
-    debug_floor="$(deployment_target "$target" Debug "$setting" <<< "$project_json")" || return 1
-    if [[ $profile != create ]]; then
-        case ",$destination," in
-            ,generic/*)
-                echo "A generic $platform destination cannot run tests. Choose a concrete device or simulator." >&2
-                return 1 ;;
-            *",platform=$platform,"*) require_sdk "$device_sdk" "$debug_floor" || return 1 ;;
-            ,,|*",platform=$platform Simulator,"*) require_sdk "$simulator_sdk" "$debug_floor" || return 1 ;;
-            # An ID alone can refer to a simulator or a physical device. Xcode resolves it.
-        esac
-        if [[ $profile == normal || $profile == all ]]; then
-            release_floor="$(deployment_target "$target" Release "$setting" <<< "$project_json")" || return 1
-            require_sdk "$device_sdk" "$release_floor" || return 1
+    local project="$root/PartyBox.xcodeproj"
+    case ",$destination," in
+        ,generic/*)
+            echo "A generic $platform destination cannot run tests. Choose a concrete device or simulator." >&2
+            return 1 ;;
+        *",platform=$platform,"*) debug_sdk=$device_sdk ;;
+        ,,|*",platform=$platform Simulator,"*) debug_sdk=$simulator_sdk ;;
+        *) debug_sdk="" ;; # Xcode resolves an ID-only override.
+    esac
+    if [[ -n $debug_sdk ]]; then
+        targets="$(verification_test_targets "$root" "$target" "$profile")" || return 1
+        package_floor=""
+        if [[ $platform == tvOS && ( $profile == normal || $profile == all || $profile == create ) ]]; then
+            # Normal also runs PartyGamesTests using the separate PartyNet-Package scheme.
+            if ! package_floor="$(swift package --package-path "$root/PartyNet" dump-package \
+                | jq -er 'first(.platforms[] | select(.platformName == "tvos") | .version) | strings | select(length > 0)')"; then
+                echo "Cannot resolve $setting for PartyNet (Debug, $debug_sdk)." >&2
+                return 1
+            fi
         fi
+        debug_floor="$(deployment_floor "$project" "$debug_sdk" Debug "$setting" "$targets" "$package_floor")" || return 1
+        if [[ $profile != create ]]; then require_sdk "$debug_sdk" "$debug_floor" || return 1; fi
+    fi
+    if [[ $profile == normal || $profile == all ]]; then
+        release_floor="$(deployment_floor "$project" "$device_sdk" Release "$setting" "$target")" || return 1
+        require_sdk "$device_sdk" "$release_floor" || return 1
     fi
     [[ -z $destination ]] || return 0
 
@@ -77,8 +119,7 @@ create_verification_simulator() {
 
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     root_dir="$(cd "$(dirname "$0")/.." && pwd)"
-    project_json="$(plutil -convert json -o - "$root_dir/PartyBox.xcodeproj/project.pbxproj")"
-    selection="$(prepare_verification_platform "${1:?Expected iOS or tvOS}" "" create "$project_json")"
+    selection="$(prepare_verification_platform "${1:?Expected iOS or tvOS}" "" create "$root_dir")"
     family="$(jq -er '.family' <<< "$selection")"
     create_verification_simulator "PartyBox Verify $family $$" "$selection"
 fi

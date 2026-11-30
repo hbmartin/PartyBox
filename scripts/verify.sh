@@ -58,11 +58,10 @@ case "$PROFILE" in
     *) usage; exit 2 ;;
 esac
 
-project_json="$(plutil -convert json -o - "$PROJECT/project.pbxproj")"
-IOS_SELECTION="$(prepare_verification_platform iOS "$IOS_DESTINATION" "$PROFILE" "$project_json")"
+IOS_SELECTION="$(prepare_verification_platform iOS "$IOS_DESTINATION" "$PROFILE" "$ROOT_DIR")"
 TVOS_SELECTION=""
 if [[ $PROFILE == normal || $PROFILE == all ]]; then
-    TVOS_SELECTION="$(prepare_verification_platform tvOS "$TVOS_DESTINATION" "$PROFILE" "$project_json")"
+    TVOS_SELECTION="$(prepare_verification_platform tvOS "$TVOS_DESTINATION" "$PROFILE" "$ROOT_DIR")"
 fi
 
 run_logged() {

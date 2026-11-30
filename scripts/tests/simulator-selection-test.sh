@@ -2,35 +2,38 @@
 set -euo pipefail
 
 scripts_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ $(uname -s) == Darwin ]]; then bash "$scripts_dir/tests/xcode-deployment-floor-test.sh"; fi
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
 checkout="$tmp_dir/fixture checkout"
-mkdir -p "$checkout/scripts/tests" "$checkout/PartyBox.xcodeproj" "$tmp_dir/bin" "$tmp_dir/sdks"
+mkdir -p "$checkout/scripts/tests" "$checkout/PartyBox.xcodeproj" "$checkout/PartyNet" "$tmp_dir/bin" "$tmp_dir/sdks"
 cp "$scripts_dir/verify.sh" "$scripts_dir/create-verification-simulator.sh" \
     "$scripts_dir/select-verification-runtime.jq" "$checkout/scripts/"
 export PATH="$tmp_dir/bin:$PATH" FIXTURE="$tmp_dir" PARTYBOX_ARTIFACT_DIR="$tmp_dir/run label"
 unset PARTYBOX_IOS_DESTINATION PARTYBOX_TVOS_DESTINATION
-project="$checkout/PartyBox.xcodeproj/project.pbxproj"
+cp -R "$scripts_dir/../TestPlans" "$checkout/"
+settings="$tmp_dir/settings"
 
 fail() { echo "$*" >&2; exit 1; }
 
-# Use the same target/configuration references as the Xcode project. The project-level floor is a decoy.
-cat > "$project" <<'JSON'
-{"objects":{
-    "project":{"isa":"PBXProject","buildConfigurationList":"projectConfigs"},
-    "projectConfigs":{"buildConfigurations":["projectDebug"]},
-    "projectDebug":{"name":"Debug","buildSettings":{"TVOS_DEPLOYMENT_TARGET":"99.0"}},
-    "controller":{"isa":"PBXNativeTarget","name":"PartyBox Controller","buildConfigurationList":"ios"},
-    "host":{"isa":"PBXNativeTarget","name":"PartyBox","buildConfigurationList":"tvos"},
-    "ios":{"buildConfigurations":["iosDebug","iosRelease"]},
-    "tvos":{"buildConfigurations":["tvDebug","tvRelease"]},
-    "iosDebug":{"name":"Debug","buildSettings":{"IPHONEOS_DEPLOYMENT_TARGET":"27.0"}},
-    "iosRelease":{"name":"Release","buildSettings":{"IPHONEOS_DEPLOYMENT_TARGET":"27.2"}},
-    "tvDebug":{"name":"Debug","buildSettings":{"TVOS_DEPLOYMENT_TARGET":"26.0"}},
-    "tvRelease":{"name":"Release","buildSettings":{"TVOS_DEPLOYMENT_TARGET":"26.0"}}
-}}
+cat > "$settings" <<'JSON'
+{
+    "Debug": {
+        "PartyBox Controller":{"IPHONEOS_DEPLOYMENT_TARGET":"27.0"},
+        "PartyBox ControllerTests":{"IPHONEOS_DEPLOYMENT_TARGET":"27.0"},
+        "PartyBox ControllerUITests":{"IPHONEOS_DEPLOYMENT_TARGET":"27.0"},
+        "PartyBox":{"TVOS_DEPLOYMENT_TARGET":"26.0"},
+        "PartyBoxTests":{"TVOS_DEPLOYMENT_TARGET":"26.0"},
+        "PartyBoxUITests":{"TVOS_DEPLOYMENT_TARGET":"26.0"}
+    },
+    "Release": {
+        "PartyBox Controller":{"IPHONEOS_DEPLOYMENT_TARGET":"27.2"},
+        "PartyBox":{"TVOS_DEPLOYMENT_TARGET":"26.0"}
+    }
+}
 JSON
-cp "$project" "$tmp_dir/original-project"
+cp "$settings" "$tmp_dir/original-settings"
+echo '{"platforms":[{"platformName":"tvos","version":"26.0"}]}' > "$tmp_dir/package.json"
 
 jq -n '
     def device($family; $id): {productFamily: $family, identifier: $id};
@@ -56,12 +59,6 @@ cp "$tmp_dir/all.json" "$tmp_dir/inventory"
 echo '{}' > "$tmp_dir/matches"
 for sdk in iphoneos iphonesimulator appletvos appletvsimulator; do echo 27.2 > "$tmp_dir/sdks/$sdk"; done
 
-cat > "$tmp_dir/bin/plutil" <<'STUB'
-#!/bin/bash
-set -eu
-[[ $# == 5 && "$1 $2 $3 $4" == '-convert json -o -' ]] || { echo "Unexpected plutil arguments: $*" >&2; exit 2; }
-cat "$5"
-STUB
 cat > "$tmp_dir/bin/xcrun" <<'STUB'
 #!/bin/bash
 set -eu
@@ -87,9 +84,32 @@ esac
 STUB
 cat > "$tmp_dir/bin/swift" <<'STUB'
 #!/bin/bash
+set -eu
+if [[ $1 == package && $2 == --package-path && $3 == "$FIXTURE/fixture checkout/PartyNet" && $4 == dump-package ]]; then
+    cat "$FIXTURE/package.json"
+    exit
+fi
 echo "swift $*" >> "$FIXTURE/suites"
+if [[ $1 == build && ${STOP_BEFORE_RIG:-0} == 1 ]]; then exit 73; fi
 STUB
-cp "$tmp_dir/bin/swift" "$tmp_dir/bin/xcodebuild"
+cat > "$tmp_dir/bin/xcodebuild" <<'STUB'
+#!/bin/bash
+set -eu
+if [[ $1 != -project ]]; then
+    echo "xcodebuild $*" >> "$FIXTURE/suites"
+    exit
+fi
+[[ $2 == "$FIXTURE/fixture checkout/PartyBox.xcodeproj" ]] || { echo "Unexpected project: $2" >&2; exit 2; }
+shift 2
+targets=()
+while [[ $1 == -target ]]; do targets+=("$2"); shift 2; done
+[[ $1 == -configuration && $3 == -sdk && ${*:5} == '-disableAutomaticPackageResolution -showBuildSettings -json' ]] || {
+    echo "Unexpected build settings arguments: $*" >&2; exit 2;
+}
+echo "$2 $4 ${targets[*]}" >> "$FIXTURE/queries"
+jq --arg config "$2" '.[$config] as $settings | [$ARGS.positional[] | select($settings[.] != null)
+    | {target: ., buildSettings: $settings[.]}]' "$FIXTURE/settings" --args "${targets[@]}"
+STUB
 chmod +x "$tmp_dir/bin/"*
 # Stop a successful normal preflight at its first suite, before it launches nested tests.
 cat > "$checkout/scripts/tests/simulator-selection-test.sh" <<'STUB'
@@ -102,6 +122,7 @@ run_gate() {
     : > "$tmp_dir/calls"
     : > "$tmp_dir/created"
     : > "$tmp_dir/suites"
+    : > "$tmp_dir/queries"
     mkdir -p "$PARTYBOX_ARTIFACT_DIR"
     : > "$PARTYBOX_ARTIFACT_DIR/simulators.log"
     bash "$checkout/scripts/verify.sh" "$profile" > "$tmp_dir/stdout" 2> "$tmp_dir/stderr" || status=$?
@@ -189,15 +210,15 @@ grep -Fq 'SIMULATOR_RUNTIME_BUILD_VERSION for PartyBox Verify iPhone run label (
 expect_creation shared-a "$runtime_id"
 
 cp "$tmp_dir/all.json" "$tmp_dir/inventory"
-jq '.objects.iosDebug.buildSettings.IPHONEOS_DEPLOYMENT_TARGET = "28.0"' "$tmp_dir/original-project" > "$project"
+jq '.Debug["PartyBox Controller"].IPHONEOS_DEPLOYMENT_TARGET = "28.0"' "$tmp_dir/original-settings" > "$settings"
 echo 28.0 > "$tmp_dir/sdks/iphonesimulator"
 expect_preflight_failure 'iOS 28.0 build tablet has no iPhone model.'
-cp "$tmp_dir/original-project" "$project"
+cp "$tmp_dir/original-settings" "$settings"
 
 echo 26.9 > "$tmp_dir/sdks/iphonesimulator"
 expect_preflight_failure 'The iphonesimulator SDK is 26.9. Verification requires version 27.0 or later.'
 PARTYBOX_IOS_DESTINATION='id=caller' run_gate 0 asan
-[[ ! -s "$tmp_dir/calls" ]] || fail 'An ID-only test destination caused an SDK lookup or simulator command'
+[[ ! -s "$tmp_dir/calls" && ! -s "$tmp_dir/queries" ]] || fail 'An ID-only test destination caused an SDK lookup or simulator command'
 grep -Fq -- '-destination id=caller ' "$tmp_dir/suites" || fail 'Xcode did not receive the ID-only destination'
 PARTYBOX_IOS_DESTINATION='platform=iOS,id=caller' run_gate 0 asan
 [[ $(cat "$tmp_dir/calls") == '--sdk iphoneos --show-sdk-version' ]] || fail 'A physical override should check only the device SDK'
@@ -226,6 +247,41 @@ PARTYBOX_IOS_DESTINATION='platform=iOS Simulator,id=caller' run_gate 73 normal
 [[ ! -s "$tmp_dir/created" ]] || fail 'Preflight created an overridden or deferred simulator'
 grep -Fqx 'simulator-selection' "$tmp_dir/suites" || fail 'Valid tvOS 26.0 and explicit iOS destination did not reach the first suite'
 
-jq 'del(.objects.iosDebug.buildSettings.IPHONEOS_DEPLOYMENT_TARGET)' "$tmp_dir/original-project" > "$project"
-expect_preflight_failure 'Cannot read IPHONEOS_DEPLOYMENT_TARGET for PartyBox Controller (Debug) in project.pbxproj.'
+# The Soak plan contains unit tests only. Normal and all include UI tests.
+cp "$tmp_dir/all.json" "$tmp_dir/inventory"
+jq '.Debug["PartyBox ControllerTests"].IPHONEOS_DEPLOYMENT_TARGET = "27.2"
+    | .Debug["PartyBox ControllerUITests"].IPHONEOS_DEPLOYMENT_TARGET = "27.10"' \
+    "$tmp_dir/original-settings" > "$settings"
+for profile in normal all; do
+    expect_preflight_failure 'The iphonesimulator SDK is 27.2. Verification requires version 27.10 or later.' "$profile"
+done
+BOOTED_BUILD=newest STOP_BEFORE_RIG=1 run_gate 73 soak
+grep -Fxq 'Debug iphonesimulator PartyBox Controller PartyBox ControllerTests' "$tmp_dir/queries" || fail 'Unexpected Soak targets'
+echo 27.10 > "$tmp_dir/sdks/iphonesimulator"
+run_gate 73 normal
+[[ $(wc -l < "$tmp_dir/queries") -eq 4 ]] || fail 'Expected one settings query per platform and configuration'
+grep -Fxq 'Release iphoneos PartyBox Controller' "$tmp_dir/queries" || fail 'Release should resolve the app alone'
+echo 27.2 > "$tmp_dir/sdks/iphonesimulator"
+cp "$tmp_dir/original-settings" "$settings"
+
+# A target unique to ASan participates in all, unless the test plan disables it.
+plan="$checkout/TestPlans/PartyBoxController-ASan.xctestplan"
+jq '.testTargets += [{target:{name:"Extra Tests"},enabled:false}]' "$scripts_dir/../TestPlans/PartyBoxController-ASan.xctestplan" > "$plan"
+run_gate 73 all
+jq '.testTargets[-1].enabled = true' "$plan" > "$tmp_dir/enabled-plan"
+cp "$tmp_dir/enabled-plan" "$plan"
+run_gate 73 normal
+expect_preflight_failure 'Cannot resolve IPHONEOS_DEPLOYMENT_TARGET for Extra Tests (Debug, iphonesimulator).' all
+
+echo '{"platforms":[{"platformName":"tvos","version":"27.1"}]}' > "$tmp_dir/package.json"
+expect_preflight_failure 'No eligible Apple TV simulator for tvOS 27.1 or later.'
+if bash "$checkout/scripts/create-verification-simulator.sh" tvOS > "$tmp_dir/stdout" 2> "$tmp_dir/stderr"; then
+    fail 'Standalone tvOS creation ignored the package minimum'
+fi
+grep -Fxq 'No eligible Apple TV simulator for tvOS 27.1 or later.' "$tmp_dir/stderr" || fail 'Standalone tvOS did not use the Normal floor'
+echo '{"platforms":[]}' > "$tmp_dir/package.json"
+expect_preflight_failure 'Cannot resolve TVOS_DEPLOYMENT_TARGET for PartyNet (Debug, appletvsimulator).'
+
+jq 'del(.Debug["PartyBox Controller"].IPHONEOS_DEPLOYMENT_TARGET)' "$tmp_dir/original-settings" > "$settings"
+expect_preflight_failure 'Cannot resolve IPHONEOS_DEPLOYMENT_TARGET for PartyBox Controller (Debug, iphonesimulator).'
 echo 'Simulator selection tests passed'
