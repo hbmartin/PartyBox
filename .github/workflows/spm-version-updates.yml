@@ -1,0 +1,64 @@
+name: Swift Package Version Updates
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pull-request-report:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Check PartyBox Xcode dependencies
+        uses: hbmartin/github-action-spm_version_updates@v3
+        with:
+          xcode-project-path: PartyBox.xcodeproj
+          check-when-exact: 'true'
+          comment: 'true'
+
+      - name: Check PartyNet Swift package dependencies
+        uses: hbmartin/github-action-spm_version_updates@v3
+        with:
+          package-manifest-paths: PartyNet/Package.swift
+          check-when-exact: 'true'
+          setup-ruby: 'false'
+          # Both invocations would use the same tag cache key.
+          cache-version-tags: 'false'
+          comment: 'false'
+
+  manual-report:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Check PartyBox Xcode dependencies
+        uses: hbmartin/github-action-spm_version_updates@v3
+        with:
+          xcode-project-path: PartyBox.xcodeproj
+          check-when-exact: 'true'
+          comment: 'false'
+
+      - name: Check PartyNet Swift package dependencies
+        uses: hbmartin/github-action-spm_version_updates@v3
+        with:
+          package-manifest-paths: PartyNet/Package.swift
+          check-when-exact: 'true'
+          setup-ruby: 'false'
+          # Both invocations would use the same tag cache key.
+          cache-version-tags: 'false'
+          comment: 'false'
