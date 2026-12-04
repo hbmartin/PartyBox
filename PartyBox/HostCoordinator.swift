@@ -37,11 +37,33 @@ final class HostCoordinator {
     typealias DiagnosticsReport = HostRecords.DiagnosticsReport
     typealias DiagnosticsExporter = HostRecords.DiagnosticsExporter
 
+    enum DisplayWake: Equatable {
+        case off
+        case match
+        case grace(until: ContinuousClock.Instant)
+    }
+
+    private static let displayWakeGracePeriod: Duration = .seconds(300)
+
     let host: PartyHost
     let configuration: HostLaunchConfiguration
+    var isDisplaySceneActive = false
+    private var displayWakeGraceDeadline: ContinuousClock.Instant?
     private(set) var phase: HostPhase {
         get { flow.phase }
-        set { flow.phase = newValue }
+        set {
+            switch newValue {
+            case .playing:
+                displayWakeGraceDeadline = nil
+            case .gameOver, .cupStandings, .cupComplete:
+                if flow.phase == .playing {
+                    displayWakeGraceDeadline = ContinuousClock().now.advanced(by: Self.displayWakeGracePeriod)
+                }
+            default:
+                break
+            }
+            flow.phase = newValue
+        }
     }
     private(set) var turnOrder = TurnOrder()
     private(set) var statusMessage = "Starting local party…"
@@ -413,6 +435,23 @@ final class HostCoordinator {
         await stopBotsConcurrently(botsToStop)
     }
 
+    func displayWake(at now: ContinuousClock.Instant = ContinuousClock().now) -> DisplayWake {
+        guard isDisplaySceneActive else { return .off }
+        if phase == .playing { return .match }
+        if let deadline = displayWakeGraceDeadline, now < deadline {
+            return .grace(until: deadline)
+        }
+        return .off
+    }
+
+    func expireDisplayWakeGrace(
+        matching deadline: ContinuousClock.Instant,
+        now: ContinuousClock.Instant = ContinuousClock().now
+    ) {
+        guard displayWakeGraceDeadline == deadline, now >= deadline else { return }
+        displayWakeGraceDeadline = nil
+    }
+
     func perform(
         _ action: PartyBoxCore.MenuAction,
         source: HostInputSource = .local,
@@ -430,7 +469,12 @@ final class HostCoordinator {
             historySelection: historySelection,
             historyRecordCount: historyRecords.count
         )
-        execute(flow.apply(action, source: source, now: suppliedNow, context: context))
+        let now = suppliedNow ?? ContinuousClock().now
+        let intents = flow.apply(action, source: source, now: now, context: context)
+        if !intents.isEmpty, case .grace = displayWake(at: now) {
+            displayWakeGraceDeadline = now.advanced(by: Self.displayWakeGracePeriod)
+        }
+        execute(intents)
     }
 
     private func execute(_ intents: [HostFlow.Intent]) {
@@ -1323,6 +1367,7 @@ final class HostCoordinator {
 
     private func resetRuntime() {
         flow.reset()
+        displayWakeGraceDeadline = nil
         reactionTasks.values.forEach { $0.cancel() }
         reactionTasks.removeAll()
         gameEventOperation?.task.cancel()
