@@ -174,9 +174,12 @@ enum PartyBoxApp {
     }
 }
 #else
+import UIKit
+
 @main
 struct PartyBoxApp: App {
     @State private var coordinator: HostCoordinator
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         CrashReporting.start(app: "partybox")
@@ -186,7 +189,25 @@ struct PartyBoxApp: App {
 
     var body: some Scene {
         WindowGroup {
+            let displayWake = coordinator.displayWake()
             ContentView(coordinator: coordinator)
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    coordinator.isDisplaySceneActive = phase == .active
+                    UIApplication.shared.isIdleTimerDisabled = coordinator.displayWake() != .off
+                }
+                .onChange(of: displayWake) { _, _ in
+                    UIApplication.shared.isIdleTimerDisabled = coordinator.displayWake() != .off
+                }
+                .task(id: displayWake) {
+                    guard case .grace(let deadline) = displayWake else { return }
+                    do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                    guard !Task.isCancelled else { return }
+                    coordinator.expireDisplayWakeGrace(matching: deadline)
+                }
+                .onDisappear {
+                    coordinator.isDisplaySceneActive = false
+                    UIApplication.shared.isIdleTimerDisabled = false
+                }
                 .task {
                     await coordinator.start()
                     while !Task.isCancelled {
