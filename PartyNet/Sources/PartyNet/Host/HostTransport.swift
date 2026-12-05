@@ -69,6 +69,7 @@ actor HostTransport {
   private let inputs: InputStore
   private let logger = Logger(subsystem: "PartyNet", category: "HostTransport")
   private let clock: AnyClock<Duration>
+  private let controlWriteClock: AnyClock<Duration>
   private let controlSender: HostControlSender
 
   private var tcpListener: NetworkListener<HostControlProtocol>?
@@ -99,12 +100,15 @@ actor HostTransport {
 
   init(
     inputs: InputStore,
+    controlWriteClock: AnyClock<Duration>? = nil,
     controlSender: @escaping HostControlSender = { connection, message in
       try await connection.send(message)
     }
   ) {
     @Dependency(\.continuousClock) var continuousClock
-    clock = AnyClock(continuousClock)
+    let clock = AnyClock(continuousClock)
+    self.clock = clock
+    self.controlWriteClock = controlWriteClock ?? clock
     self.inputs = inputs
     self.controlSender = controlSender
   }
@@ -598,7 +602,7 @@ actor HostTransport {
     do {
       try await withTimeout(
         timeout,
-        clock: clock,
+        clock: controlWriteClock,
         operationName: operation
       ) {
         try await controlSender(connection, message)

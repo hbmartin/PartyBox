@@ -163,16 +163,30 @@ final class HostCoordinator {
     @ObservationIgnored private var currentMatchID: UUID?
     @ObservationIgnored private var pendingGameEventBatches: [[GameEvent]] = []
     @ObservationIgnored private var gameEventOperation: (id: UUID, task: Task<Void, Never>)?
-    private struct LayoutDelivery {
+    private final class ControllerDelivery {
         let id: UUID
+        let playerID: PlayerID
+        let connectionID: UUID
+        let generation: UUID
         let task: Task<Void, Never>
-        var pendingPlayerID: PlayerID?
+        var roster: [PlayerInfo]?
+        var needsLayout = false
+        var results: [HostPresentation] = []
+        var cues: [(presentation: HostPresentation, expiresAt: ContinuousClock.Instant)] = []
+
+        init(id: UUID, playerID: PlayerID, connectionID: UUID, generation: UUID, task: Task<Void, Never>) {
+            self.id = id
+            self.playerID = playerID
+            self.connectionID = connectionID
+            self.generation = generation
+            self.task = task
+        }
     }
 
-    @ObservationIgnored private var layoutDeliveries: [ControllerID: LayoutDelivery] = [:]
-    @ObservationIgnored private var rosterBroadcastOperation: (id: UUID, task: Task<Void, Never>)?
-    @ObservationIgnored private var pendingRosterBroadcast: [PlayerInfo]?
-    @ObservationIgnored private var latestRequestedRoster: [PlayerInfo]?
+    private static let maximumPendingCues = 8
+    private static let cueLifetime: Duration = .milliseconds(250)
+    @ObservationIgnored private var controllerDeliveries: [ControllerID: ControllerDelivery] = [:]
+    @ObservationIgnored private let presentationNow: @MainActor () -> ContinuousClock.Instant
     @ObservationIgnored private var eliminatedControllers: Set<ControllerID> = []
     @ObservationIgnored private var votes: [PlayerID: String] = [:]
     @ObservationIgnored private var lastReactionAt: [PlayerID: ContinuousClock.Instant] = [:]
@@ -183,9 +197,9 @@ final class HostCoordinator {
     @ObservationIgnored private var pendingModifier: GameModifierDescriptor?
 #if DEBUG
     @ObservationIgnored private(set) var layoutBroadcastRequestCountForTesting = 0
-    var layoutBroadcastInProgressForTesting: Bool { !layoutDeliveries.isEmpty }
-    func layoutDeliveryTaskForTesting(for controllerID: ControllerID) -> Task<Void, Never>? {
-        layoutDeliveries[controllerID]?.task
+    var controllerDeliveryInProgressForTesting: Bool { !controllerDeliveries.isEmpty }
+    func controllerDeliveryTaskForTesting(for controllerID: ControllerID) -> Task<Void, Never>? {
+        controllerDeliveries[controllerID]?.task
     }
     @ObservationIgnored private var startCheckpointForTesting: (@MainActor () async -> Void)?
     @ObservationIgnored private var finishMatchCheckpointForTesting: (@MainActor () async -> Void)?
@@ -257,11 +271,13 @@ final class HostCoordinator {
         configuration suppliedConfiguration: HostLaunchConfiguration? = nil,
         historyFileURL: URL? = nil,
         host suppliedHost: PartyHost? = nil,
-        diagnosticsExporter: DiagnosticsExporter? = nil
+        diagnosticsExporter: DiagnosticsExporter? = nil,
+        presentationNow: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock().now }
     ) {
         let configuration = suppliedConfiguration ?? .current
         self.configuration = configuration
         host = suppliedHost ?? PartyHost()
+        self.presentationNow = presentationNow
         records = HostRecords(
             configuration: configuration,
             historyFileURL: historyFileURL,
@@ -642,7 +658,7 @@ final class HostCoordinator {
         switch event {
         case .rosterChanged(let roster):
             updateConnectedHumanRoster(roster)
-            requestRosterBroadcast(roster)
+            requestRosterBroadcast()
             requestLayoutBroadcast()
             requestBotReconciliation()
         case .playerJoined(let player):
@@ -659,13 +675,11 @@ final class HostCoordinator {
             if captainID == nil, player.kind == .human { promoteCaptain() }
             statusMessage = "\(player.displayName) reconnected"
             requestLayoutBroadcast()
+            delivery(for: player.id)?.roster = host.players
             if case .cupComplete(let record) = phase,
                let controllerID = host.controllerID(for: player.id),
                let personalRecord = PersonalCupRecord(record: record, controllerID: controllerID) {
-                await send(
-                    .cupCompleted(personalRecord),
-                    to: player.id
-                )
+                delivery(for: player.id)?.results.append(.cupCompleted(personalRecord))
             }
         case .playerDisconnected(let player):
             if player.kind == .human, captainID == player.id { promoteCaptain() }
@@ -808,6 +822,7 @@ final class HostCoordinator {
         currentMatchIsCup = isCupEvent
         let matchID = UUID()
         currentMatchID = matchID
+        for delivery in controllerDeliveries.values { delivery.cues.removeAll() }
         pendingGameEventBatches = []
         gameEventOperation?.task.cancel()
         gameEventOperation = nil
@@ -886,18 +901,15 @@ final class HostCoordinator {
             }
         }
         for (playerID, pattern) in haptics {
-            guard isCurrentMatch(matchID, lifecycleGeneration: lifecycleGeneration) else { return }
             guard let participant = currentParticipants.first(where: { $0.player.id == playerID }),
                   livePlayer(for: participant)?.isConnected == true else { continue }
-            await send(.haptic(pattern), to: playerID)
+            enqueueCue(.haptic(pattern), to: playerID)
         }
         for (playerID, cue) in deviceCues {
-            guard isCurrentMatch(matchID, lifecycleGeneration: lifecycleGeneration) else { return }
             guard let participant = currentParticipants.first(where: { $0.player.id == playerID }),
                   livePlayer(for: participant)?.isConnected == true else { continue }
-            await send(.deviceCue(cue), to: playerID)
+            enqueueCue(.deviceCue(cue), to: playerID)
         }
-        guard isCurrentMatch(matchID, lifecycleGeneration: lifecycleGeneration) else { return }
         if let completion {
             await finishMatch(completion, matchID: matchID, lifecycleGeneration: lifecycleGeneration)
         } else if needsLayout {
@@ -939,13 +951,11 @@ final class HostCoordinator {
         records.applyMatchAppend(record, result: historyResult)
         let isDraw = record.participants.contains { $0.outcome == .draw }
         for participant in participants {
-            guard isCurrentMatch(matchID, lifecycleGeneration: lifecycleGeneration) else { return }
             guard livePlayer(for: participant)?.isConnected == true else { continue }
             let personalRecord = PersonalMatchRecord(record: record, controllerID: participant.controllerID)
             let presentation: HostPresentation = isDraw ? .matchDrawn(personalRecord) : .matchCompleted(personalRecord)
-            await send(presentation, to: participant.player.id)
+            delivery(for: participant.player.id)?.results.append(presentation)
         }
-        guard isCurrentMatch(matchID, lifecycleGeneration: lifecycleGeneration) else { return }
         if currentMatchIsCup {
             scoreCupEvent(outcome)
             cup.recordMatch(record.id)
@@ -1000,12 +1010,10 @@ final class HostCoordinator {
         guard isCurrentLifecycle(lifecycleGeneration) else { return false }
         records.applyCupAppend(record, result: result)
         for participant in cupParticipants {
-            guard isCurrentLifecycle(lifecycleGeneration) else { return false }
             guard let live = livePlayer(for: participant), live.isConnected else { continue }
             guard let personalRecord = PersonalCupRecord(record: record, controllerID: participant.controllerID) else { continue }
-            await send(.cupCompleted(personalRecord), to: live.id)
+            delivery(for: live.id)?.results.append(.cupCompleted(personalRecord))
         }
-        guard isCurrentLifecycle(lifecycleGeneration) else { return false }
         phase = .cupComplete(record)
         let champions = record.champions
         if champions.count > 1 {
@@ -1082,7 +1090,7 @@ final class HostCoordinator {
 
     private func addReaction(_ emoji: String, from playerID: PlayerID) {
         guard SpectatorScreenFactory.reactions.contains(emoji) else { return }
-        let now = ContinuousClock().now
+        let now = presentationNow()
         if let previous = lastReactionAt[playerID], previous.duration(to: now) < .seconds(1) { return }
         lastReactionAt[playerID] = now
         let burst = ReactionBurst(emoji: emoji)
@@ -1271,7 +1279,7 @@ final class HostCoordinator {
         return .game(.init(gameID: gameID, payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
     }
 
-    func encodedLayoutPresentation(_ layout: PartyBoxCore.ControllerLayout) -> Data? {
+    private func encodedLayoutPresentation(_ layout: PartyBoxCore.ControllerLayout, for playerID: PlayerID) -> Data? {
         do {
             return try PartyBoxWireCodec.encode(HostPresentation.layout(layout))
         } catch {
@@ -1280,7 +1288,7 @@ final class HostCoordinator {
             if case .game(let envelope) = layout {
                 fallback = unavailableGameLayout(gameID: envelope.gameID)
             } else {
-                fallback = lobbyLayout(for: captainID ?? PlayerID(0))
+                fallback = lobbyLayout(for: playerID)
             }
             do {
                 return try PartyBoxWireCodec.encode(HostPresentation.layout(fallback))
@@ -1296,82 +1304,87 @@ final class HostCoordinator {
 #if DEBUG
         layoutBroadcastRequestCountForTesting += 1
 #endif
-        let recipients = host.players.compactMap { player -> (ControllerID, PlayerID)? in
-            guard player.isConnected, let controllerID = host.controllerID(for: player.id) else { return nil }
-            return (controllerID, player.id)
+        for (controllerID, delivery) in controllerDeliveries
+        where host.applicationConnectionID(for: delivery.playerID) != delivery.connectionID {
+            controllerDeliveries.removeValue(forKey: controllerID)?.task.cancel()
         }
-        let connectedControllers = Dictionary(uniqueKeysWithValues: recipients)
-        for controllerID in layoutDeliveries.keys where connectedControllers[controllerID] == nil {
-            layoutDeliveries.removeValue(forKey: controllerID)?.task.cancel()
-        }
-
-        let generation = lifecycleGeneration
-        for (controllerID, playerID) in connectedControllers {
-            if layoutDeliveries[controllerID] != nil {
-                layoutDeliveries[controllerID]?.pendingPlayerID = playerID
-                continue
-            }
-            let deliveryID = UUID()
-            let task = Task { @MainActor [weak self] in
-                guard let self else { return }
-                await self.drainLayoutDelivery(for: controllerID, deliveryID: deliveryID, generation: generation)
-            }
-            layoutDeliveries[controllerID] = LayoutDelivery(id: deliveryID, task: task, pendingPlayerID: playerID)
+        for player in host.players where player.isConnected {
+            delivery(for: player.id)?.needsLayout = true
         }
     }
 
-    private func drainLayoutDelivery(for controllerID: ControllerID, deliveryID: UUID, generation: UUID) async {
+    private func requestRosterBroadcast() {
+        let roster = host.players
+        for player in roster where player.isConnected {
+            delivery(for: player.id)?.roster = roster
+        }
+    }
+
+    private func enqueueCue(_ presentation: HostPresentation, to playerID: PlayerID) {
+        guard let delivery = delivery(for: playerID) else { return }
+        if delivery.cues.count == Self.maximumPendingCues { delivery.cues.removeFirst() }
+        delivery.cues.append((presentation, presentationNow().advanced(by: Self.cueLifetime)))
+    }
+
+    private func delivery(for playerID: PlayerID) -> ControllerDelivery? {
+        guard isStarted,
+              let controllerID = host.controllerID(for: playerID),
+              let connectionID = host.applicationConnectionID(for: playerID) else { return nil }
+        let generation = lifecycleGeneration
+        if let current = controllerDeliveries[controllerID] {
+            if current.connectionID == connectionID, current.generation == generation { return current }
+            current.task.cancel()
+        }
+
+        let deliveryID = UUID()
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            await self?.drainControllerDelivery(for: controllerID, deliveryID: deliveryID, generation: generation)
+        }
+        let delivery = ControllerDelivery(
+            id: deliveryID, playerID: playerID, connectionID: connectionID, generation: generation, task: task
+        )
+        controllerDeliveries[controllerID] = delivery
+        return delivery
+    }
+
+    private func nextPresentation(for delivery: ControllerDelivery) -> HostPresentation? {
+        if !delivery.results.isEmpty { return delivery.results.removeFirst() }
+        if let roster = delivery.roster {
+            delivery.roster = nil
+            return .roster(roster)
+        }
+        if delivery.needsLayout {
+            delivery.needsLayout = false
+            return .layout(layout(for: delivery.playerID))
+        }
+        let now = presentationNow()
+        while !delivery.cues.isEmpty {
+            let cue = delivery.cues.removeFirst()
+            if now < cue.expiresAt { return cue.presentation }
+        }
+        return nil
+    }
+
+    private func drainControllerDelivery(for controllerID: ControllerID, deliveryID: UUID, generation: UUID) async {
         defer {
-            if lifecycleGeneration == generation, layoutDeliveries[controllerID]?.id == deliveryID {
-                layoutDeliveries.removeValue(forKey: controllerID)
+            if controllerDeliveries[controllerID]?.id == deliveryID {
+                controllerDeliveries.removeValue(forKey: controllerID)
             }
         }
         while !Task.isCancelled,
               isCurrentLifecycle(generation),
-              let delivery = layoutDeliveries[controllerID], delivery.id == deliveryID,
-              let playerID = delivery.pendingPlayerID {
-            layoutDeliveries[controllerID]?.pendingPlayerID = nil
-            guard host.controllerID(for: playerID) == controllerID,
-                  host.players.contains(where: { $0.id == playerID && $0.isConnected }),
-                  let payload = encodedLayoutPresentation(layout(for: playerID)) else { return }
-            await host.sendApplication(payload, to: playerID)
+              let delivery = controllerDeliveries[controllerID], delivery.id == deliveryID,
+              host.applicationConnectionID(for: delivery.playerID) == delivery.connectionID,
+              let presentation = nextPresentation(for: delivery) {
+            let payload: Data?
+            if case .layout(let layout) = presentation {
+                payload = encodedLayoutPresentation(layout, for: delivery.playerID)
+            } else {
+                payload = try? PartyBoxWireCodec.encode(presentation)
+            }
+            guard let payload else { continue }
+            await host.sendApplication(payload, to: delivery.playerID, matchingConnectionID: delivery.connectionID)
         }
-    }
-
-    private func requestRosterBroadcast(_ roster: [PlayerInfo]) {
-        guard latestRequestedRoster != roster else { return }
-        latestRequestedRoster = roster
-        pendingRosterBroadcast = roster
-        guard rosterBroadcastOperation == nil else { return }
-        let operationID = UUID()
-        let generation = lifecycleGeneration
-        let task: Task<Void, Never> = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.drainRosterBroadcasts(operationID: operationID, generation: generation)
-        }
-        rosterBroadcastOperation = (operationID, task)
-    }
-
-    private func drainRosterBroadcasts(operationID: UUID, generation: UUID) async {
-        while !Task.isCancelled,
-              isStarted,
-              lifecycleGeneration == generation,
-              rosterBroadcastOperation?.id == operationID,
-              let roster = pendingRosterBroadcast {
-            pendingRosterBroadcast = nil
-            await broadcast(.roster(roster))
-        }
-        if rosterBroadcastOperation?.id == operationID { rosterBroadcastOperation = nil }
-    }
-
-    private func send(_ presentation: HostPresentation, to playerID: PlayerID) async {
-        guard let payload = try? PartyBoxWireCodec.encode(presentation) else { return }
-        _ = await host.sendApplication(payload, to: playerID)
-    }
-
-    private func broadcast(_ presentation: HostPresentation) async {
-        guard let payload = try? PartyBoxWireCodec.encode(presentation) else { return }
-        await host.broadcast(.application(payload))
     }
 
     private func recoverFromHostEventStreamEnding(generation: UUID, cancelConsumer: Bool) async {
@@ -1418,15 +1431,12 @@ final class HostCoordinator {
         displayWakeGraceDeadline = nil
         reactionTasks.values.forEach { $0.cancel() }
         reactionTasks.removeAll()
+        lastReactionAt.removeAll()
         gameEventOperation?.task.cancel()
         gameEventOperation = nil
         pendingGameEventBatches = []
-        for delivery in layoutDeliveries.values { delivery.task.cancel() }
-        layoutDeliveries.removeAll()
-        rosterBroadcastOperation?.task.cancel()
-        rosterBroadcastOperation = nil
-        pendingRosterBroadcast = nil
-        latestRequestedRoster = nil
+        for delivery in controllerDeliveries.values { delivery.task.cancel() }
+        controllerDeliveries.removeAll()
         turnOrder = TurnOrder()
         currentSession = nil
         currentScene = nil
@@ -1470,6 +1480,19 @@ final class HostCoordinator {
     }
 
 #if DEBUG
+    func encodedLayoutPresentationForTesting(_ layout: PartyBoxCore.ControllerLayout, for playerID: PlayerID) -> Data? {
+        encodedLayoutPresentation(layout, for: playerID)
+    }
+
+    func addReactionForTesting(_ emoji: String, from playerID: PlayerID) {
+        addReaction(emoji, from: playerID)
+    }
+
+    func handleGameEventsForTesting(_ events: [GameEvent]) {
+        guard let currentMatchID else { return }
+        handleGame(events, matchID: currentMatchID)
+    }
+
     private struct SimulatedStartFailure: LocalizedError {
         var errorDescription: String? { "Simulated start failure" }
     }

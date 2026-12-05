@@ -265,13 +265,26 @@ public final class PartyHost {
 
     @discardableResult
     public func sendApplication(_ payload: Data, to playerID: PlayerID) async -> Bool {
+        guard let connectionID = applicationConnectionID(for: playerID) else { return false }
+        return await sendApplication(payload, to: playerID, matchingConnectionID: connectionID)
+    }
+
+    /// Identifies the welcomed connection that can receive application messages for this player.
+    public func applicationConnectionID(for playerID: PlayerID) -> UUID? {
+        sessions.values.first {
+            $0.playerID == playerID && $0.isAdmitted && $0.isWelcomedConnection
+        }?.connectionID
+    }
+
+    /// Sends only if the player's welcomed connection still matches the captured identity.
+    @discardableResult
+    public func sendApplication(
+        _ payload: Data, to playerID: PlayerID, matchingConnectionID connectionID: UUID
+    ) async -> Bool {
         guard payload.count <= PartyNetConstants.maximumApplicationPayloadBytes else { return false }
         let generation = lifecycleGeneration
-        guard let transport else { return false }
-        guard let session = sessions.values.first(where: {
-                  $0.playerID == playerID && $0.isAdmitted && $0.isWelcomedConnection
-              }),
-              let connectionID = session.connectionID,
+        guard let transport,
+              applicationConnectionID(for: playerID) == connectionID,
               canBroadcast(generation: generation, over: transport) else { return false }
         do {
             try await transport.send(.application(payload), to: connectionID)
