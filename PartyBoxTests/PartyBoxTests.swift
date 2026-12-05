@@ -539,20 +539,22 @@ struct PartyBoxTests {
     }
 
     @Test(arguments: ["four-way-match", "cup-final-match"])
-    func matchAndResultsKeepDisplayAwakeOnlyInActiveScene(scenario: String) async throws {
+    func matchAndResultsKeepDisplayAwakeWhileVisible(scenario: String) async throws {
         let coordinator = HostCoordinator(configuration: .init(arguments: [
             "PartyBox", "--ui-testing", "--scenario", scenario, "--disable-effects",
         ]))
         try await withHostCleanup(coordinator) {
-            coordinator.isDisplaySceneActive = true
+            coordinator.displaySceneState = .active
             coordinator.perform(.select)
             #expect(coordinator.displayWake() == .off)
 
             await coordinator.start()
             #expect(coordinator.displayWake() == .match)
-            coordinator.isDisplaySceneActive = false
+            coordinator.displaySceneState = .inactive
+            #expect(coordinator.displayWake() == .match)
+            coordinator.displaySceneState = .hidden
             #expect(coordinator.displayWake() == .off)
-            coordinator.isDisplaySceneActive = true
+            coordinator.displaySceneState = .active
             #expect(coordinator.displayWake() == .match)
 
             let clock = ContinuousClock()
@@ -573,8 +575,28 @@ struct PartyBoxTests {
                 return
             }
             #expect((earliestDeadline...latestDeadline).contains(deadline))
-            #expect(coordinator.displayWake(at: deadline.advanced(by: .nanoseconds(-1))) == .grace(until: deadline))
+            let justBeforeDeadline = deadline.advanced(by: .nanoseconds(-1))
+            coordinator.displaySceneState = .inactive
+            #expect(coordinator.displayWake(at: justBeforeDeadline) == .grace(until: deadline))
             #expect(coordinator.displayWake(at: deadline) == .off)
+            coordinator.displaySceneState = .hidden
+            #expect(coordinator.displayWake(at: justBeforeDeadline) == .off)
+            coordinator.displaySceneState = .active
+            #expect(coordinator.displayWake(at: justBeforeDeadline) == .grace(until: deadline))
+            coordinator.displaySceneState = .hidden
+            coordinator.displaySceneState = .active
+            #expect(coordinator.displayWake(at: deadline) == .off)
+
+            var timerNow = deadline.advanced(by: .seconds(-1))
+            var wakeTimes = [justBeforeDeadline, deadline]
+            await coordinator.runDisplayWakeGraceTimer(for: deadline, now: { timerNow }) { scheduledDeadline in
+                #expect(scheduledDeadline == deadline)
+                #expect(coordinator.displayWake(at: timerNow) == .grace(until: deadline))
+                try #require(!wakeTimes.isEmpty)
+                timerNow = wakeTimes.removeFirst()
+            }
+            #expect(wakeTimes.isEmpty)
+            #expect(coordinator.displayWake(at: justBeforeDeadline) == .off)
 
             await coordinator.stop()
             #expect(coordinator.displayWake() == .off)
@@ -583,13 +605,50 @@ struct PartyBoxTests {
         }
     }
 
-    @Test func menuActionsRenewOnlyAnUnexpiredForegroundDisplayGrace() async throws {
+    @Test func cancelledDisplayGraceTimerLeavesItsDeadlineIntact() async throws {
         let coordinator = HostCoordinator(configuration: .init(arguments: [
             "PartyBox", "--ui-testing", "--scenario", "four-way-match", "--disable-effects",
         ]))
         try await withHostCleanup(coordinator) {
             await coordinator.start()
-            coordinator.isDisplaySceneActive = true
+            coordinator.displaySceneState = .active
+            await coordinator.finishCurrentMatchForTesting(.init(
+                title: "MATCH OVER", subtitle: "Done", winner: bottom,
+                playerOutcomes: [.init(playerID: bottom, outcome: .won)], metrics: []
+            ))
+            guard case .grace(let deadline) = coordinator.displayWake() else {
+                Issue.record("Expected a display grace deadline after the match")
+                return
+            }
+
+            let gate = CleanupGate()
+            let beforeDeadline = deadline.advanced(by: .seconds(-1))
+            let timer = Task {
+                var timerNow = beforeDeadline
+                await coordinator.runDisplayWakeGraceTimer(for: deadline, now: { timerNow }) { _ in
+                    await gate.wait()
+                    timerNow = deadline
+                }
+            }
+            defer {
+                timer.cancel()
+                gate.release()
+            }
+            try await waitUntil { gate.isWaiting }
+            timer.cancel()
+            gate.release()
+            await timer.value
+            #expect(coordinator.displayWake(at: beforeDeadline) == .grace(until: deadline))
+        }
+    }
+
+    @Test func menuActionsRenewOnlyAnUnexpiredActiveDisplayGrace() async throws {
+        let coordinator = HostCoordinator(configuration: .init(arguments: [
+            "PartyBox", "--ui-testing", "--scenario", "four-way-match", "--disable-effects",
+        ]))
+        try await withHostCleanup(coordinator) {
+            await coordinator.start()
+            coordinator.displaySceneState = .active
             await coordinator.finishCurrentMatchForTesting(.init(
                 title: "MATCH OVER", subtitle: "Done", winner: bottom,
                 playerOutcomes: [.init(playerID: bottom, outcome: .won)], metrics: []
@@ -602,11 +661,14 @@ struct PartyBoxTests {
             coordinator.perform(.back, source: .controller(top), now: menuActionTime)
             #expect(coordinator.displayWake(at: menuActionTime) == .grace(until: originalDeadline))
 
-            coordinator.perform(.back, source: .controller(bottom), now: menuActionTime)
+            var timerNow = menuActionTime
+            await coordinator.runDisplayWakeGraceTimer(for: originalDeadline, now: { timerNow }) { _ in
+                try #require(timerNow == menuActionTime)
+                coordinator.perform(.back, source: .controller(bottom), now: timerNow)
+                timerNow = originalDeadline
+            }
             let renewedDeadline = menuActionTime.advanced(by: .seconds(300))
             #expect(coordinator.phase == .gameMenu)
-            #expect(coordinator.displayWake(at: menuActionTime) == .grace(until: renewedDeadline))
-            coordinator.expireDisplayWakeGrace(matching: originalDeadline, now: originalDeadline)
             #expect(coordinator.displayWake(at: originalDeadline) == .grace(until: renewedDeadline))
 
             let boundaryActionTime = originalDeadline.advanced(by: .seconds(1))
@@ -623,12 +685,18 @@ struct PartyBoxTests {
             coordinator.perform(.up, source: .controller(bottom), now: cooldownActionTime)
             #expect(coordinator.displayWake(at: cooldownActionTime) == .grace(until: boundaryDeadline))
 
-            let backgroundActionTime = boundaryActionTime.advanced(by: .seconds(2))
-            coordinator.isDisplaySceneActive = false
-            coordinator.perform(.down, now: backgroundActionTime)
-            #expect(coordinator.displayWake(at: backgroundActionTime) == .off)
-            coordinator.isDisplaySceneActive = true
-            #expect(coordinator.displayWake(at: backgroundActionTime) == .grace(until: boundaryDeadline))
+            let inactiveActionTime = boundaryActionTime.advanced(by: .seconds(2))
+            coordinator.displaySceneState = .inactive
+            coordinator.perform(.down, now: inactiveActionTime)
+            #expect(coordinator.menuSelection == 1)
+            #expect(coordinator.displayWake(at: inactiveActionTime) == .grace(until: boundaryDeadline))
+
+            let hiddenActionTime = inactiveActionTime.advanced(by: .seconds(1))
+            coordinator.displaySceneState = .hidden
+            coordinator.perform(.up, now: hiddenActionTime)
+            #expect(coordinator.displayWake(at: hiddenActionTime) == .off)
+            coordinator.displaySceneState = .active
+            #expect(coordinator.displayWake(at: hiddenActionTime) == .grace(until: boundaryDeadline))
 
             let localActionTime = boundaryDeadline.advanced(by: .seconds(-30))
             coordinator.perform(.up, now: localActionTime)
@@ -636,7 +704,7 @@ struct PartyBoxTests {
             #expect(coordinator.displayWake(at: localActionTime) == .grace(until: finalDeadline))
             coordinator.perform(.down, now: finalDeadline)
             #expect(coordinator.displayWake(at: finalDeadline) == .off)
-            coordinator.expireDisplayWakeGrace(matching: finalDeadline, now: finalDeadline)
+            await coordinator.runDisplayWakeGraceTimer(for: finalDeadline, now: { finalDeadline })
             #expect(coordinator.displayWake(at: localActionTime) == .off)
         }
     }
@@ -665,7 +733,7 @@ struct PartyBoxTests {
 
         #expect(coordinator.phase == .lobby)
         #expect(coordinator.currentScene == nil)
-        coordinator.isDisplaySceneActive = true
+        coordinator.displaySceneState = .active
         #expect(coordinator.displayWake() == .off)
     }
 
@@ -793,7 +861,7 @@ struct PartyBoxTests {
                 GameStanding(playerID: $0.element.id, rank: $0.offset + 1, score: 100 - $0.offset)
             }
             let winner = try #require(players.first?.id)
-            coordinator.isDisplaySceneActive = true
+            coordinator.displaySceneState = .active
             await coordinator.finishCurrentMatchForTesting(.init(
                 title: "EVENT COMPLETE",
                 subtitle: "Done",
@@ -810,7 +878,7 @@ struct PartyBoxTests {
             if case .grace(let deadline) = coordinator.displayWake() {
                 coordinator.perform(.select, source: .controller(teammateID), now: deadline)
                 #expect(coordinator.displayWake(at: deadline) == .match)
-                coordinator.expireDisplayWakeGrace(matching: deadline, now: deadline)
+                await coordinator.runDisplayWakeGraceTimer(for: deadline, now: { deadline })
                 #expect(coordinator.displayWake(at: deadline) == .match)
             } else {
                 Issue.record("Expected a display grace deadline between Cup events")

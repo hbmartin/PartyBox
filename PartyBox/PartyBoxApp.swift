@@ -179,6 +179,7 @@ import UIKit
 @main
 struct PartyBoxApp: App {
     @State private var coordinator: HostCoordinator
+    @State private var isDisplayViewVisible = false
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -191,22 +192,23 @@ struct PartyBoxApp: App {
         WindowGroup {
             let displayWake = coordinator.displayWake()
             ContentView(coordinator: coordinator)
-                .onChange(of: scenePhase, initial: true) { _, phase in
-                    coordinator.isDisplaySceneActive = phase == .active
-                    UIApplication.shared.isIdleTimerDisabled = coordinator.displayWake() != .off
+                .onAppear {
+                    isDisplayViewVisible = true
+                    updateDisplayScene(for: scenePhase)
+                }
+                .onDisappear {
+                    isDisplayViewVisible = false
+                    updateDisplayScene(for: scenePhase)
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    updateDisplayScene(for: phase)
                 }
                 .onChange(of: displayWake) { _, _ in
-                    UIApplication.shared.isIdleTimerDisabled = coordinator.displayWake() != .off
+                    updateDisplayIdleTimer()
                 }
                 .task(id: displayWake) {
                     guard case .grace(let deadline) = displayWake else { return }
-                    do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-                    guard !Task.isCancelled else { return }
-                    coordinator.expireDisplayWakeGrace(matching: deadline)
-                }
-                .onDisappear {
-                    coordinator.isDisplaySceneActive = false
-                    UIApplication.shared.isIdleTimerDisabled = false
+                    await coordinator.runDisplayWakeGraceTimer(for: deadline)
                 }
                 .task {
                     await coordinator.start()
@@ -216,6 +218,21 @@ struct PartyBoxApp: App {
                     await coordinator.stop()
                 }
         }
+    }
+
+    private func updateDisplayScene(for phase: ScenePhase) {
+        let sceneState: HostCoordinator.DisplaySceneState = switch phase {
+        case .active: .active
+        case .inactive: .inactive
+        case .background: .hidden
+        @unknown default: .hidden
+        }
+        coordinator.displaySceneState = isDisplayViewVisible ? sceneState : .hidden
+        updateDisplayIdleTimer()
+    }
+
+    private func updateDisplayIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled = coordinator.displayWake() != .off
     }
 }
 #endif

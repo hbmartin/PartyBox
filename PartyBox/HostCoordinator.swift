@@ -37,6 +37,12 @@ final class HostCoordinator {
     typealias DiagnosticsReport = HostRecords.DiagnosticsReport
     typealias DiagnosticsExporter = HostRecords.DiagnosticsExporter
 
+    enum DisplaySceneState {
+        case hidden
+        case inactive
+        case active
+    }
+
     enum DisplayWake: Equatable {
         case off
         case match
@@ -47,7 +53,7 @@ final class HostCoordinator {
 
     let host: PartyHost
     let configuration: HostLaunchConfiguration
-    var isDisplaySceneActive = false
+    var displaySceneState: DisplaySceneState = .hidden
     private var displayWakeGraceDeadline: ContinuousClock.Instant?
     private(set) var phase: HostPhase {
         get { flow.phase }
@@ -436,7 +442,7 @@ final class HostCoordinator {
     }
 
     func displayWake(at now: ContinuousClock.Instant = ContinuousClock().now) -> DisplayWake {
-        guard isDisplaySceneActive else { return .off }
+        guard displaySceneState != .hidden else { return .off }
         if phase == .playing { return .match }
         if let deadline = displayWakeGraceDeadline, now < deadline {
             return .grace(until: deadline)
@@ -444,12 +450,24 @@ final class HostCoordinator {
         return .off
     }
 
-    func expireDisplayWakeGrace(
-        matching deadline: ContinuousClock.Instant,
-        now: ContinuousClock.Instant = ContinuousClock().now
-    ) {
-        guard displayWakeGraceDeadline == deadline, now >= deadline else { return }
-        displayWakeGraceDeadline = nil
+    func runDisplayWakeGraceTimer(
+        for deadline: ContinuousClock.Instant,
+        now: @MainActor () -> ContinuousClock.Instant = { ContinuousClock().now },
+        sleepUntil: @MainActor (ContinuousClock.Instant) async throws -> Void = {
+            try await Task.sleep(until: $0, clock: .continuous)
+        }
+    ) async {
+        while !Task.isCancelled, displayWakeGraceDeadline == deadline {
+            if now() >= deadline {
+                displayWakeGraceDeadline = nil
+                return
+            }
+            do {
+                try await sleepUntil(deadline)
+            } catch {
+                return
+            }
+        }
     }
 
     func perform(
@@ -471,7 +489,7 @@ final class HostCoordinator {
         )
         let now = suppliedNow ?? ContinuousClock().now
         guard let intents = flow.apply(action, source: source, now: now, context: context) else { return }
-        if case .grace = displayWake(at: now) {
+        if displaySceneState == .active, case .grace = displayWake(at: now) {
             displayWakeGraceDeadline = now.advanced(by: Self.displayWakeGracePeriod)
         }
         execute(intents)
