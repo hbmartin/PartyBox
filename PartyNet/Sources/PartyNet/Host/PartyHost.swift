@@ -219,28 +219,39 @@ public final class PartyHost {
         registeredLocalBotIDs.remove(controllerID)
     }
 
-    /// Assigns a unique waiting-room mark. Humans can displace a bot, but never
-    /// another human; the displaced bot inherits the human's previous mark.
+    public enum MarkAssignmentResult: Equatable, Sendable {
+        case changed
+        case unchanged
+        case rejected
+    }
+
+    /// Reports whether the mark request was accepted, including repeat requests.
     @discardableResult
     public func assignMark(_ mark: PlayerMark, to playerID: PlayerID) -> Bool {
+        updateMark(mark, for: playerID) != .rejected
+    }
+
+    /// Assigns a unique waiting-room mark. Humans can displace a bot, but never
+    /// another human; the displaced bot inherits the human's previous mark.
+    public func updateMark(_ mark: PlayerMark, for playerID: PlayerID) -> MarkAssignmentResult {
         guard let requesterID = sessions.first(where: { $0.value.playerID == playerID })?.key,
               var requester = sessions[requesterID],
-              requester.isAdmitted else { return false }
-        guard requester.mark != mark else { return true }
+              requester.isAdmitted else { return .rejected }
+        guard requester.mark != mark else { return .unchanged }
         guard !reservedInitialMarks.contains(mark),
               !pendingMarkDisplacements.values.contains(where: {
                   $0.botControllerID == requesterID
-              }) else { return false }
+              }) else { return .rejected }
 
         var holderEntry: (key: ControllerID, value: PlayerSession)?
         for entry in sessions where entry.key != requesterID && entry.value.mark == mark {
-            guard holderEntry == nil else { return false }
+            guard holderEntry == nil else { return .rejected }
             holderEntry = entry
         }
         if let holderEntry {
             guard requester.kind == .human,
                   holderEntry.value.isAdmitted,
-                  holderEntry.value.kind == .bot else { return false }
+                  holderEntry.value.kind == .bot else { return .rejected }
             var holder = holderEntry.value
             holder.mark = requester.mark
             sessions[holderEntry.key] = holder
@@ -249,7 +260,7 @@ public final class PartyHost {
         requester.mark = mark
         sessions[requesterID] = requester
         refreshPlayers()
-        return true
+        return .changed
     }
 
     @discardableResult

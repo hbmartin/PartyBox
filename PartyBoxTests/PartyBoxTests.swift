@@ -143,6 +143,20 @@ struct PartyBoxTests {
         case failed
     }
 
+    enum LobbyLayoutSendFailure: CaseIterable, Sendable {
+        case transient
+        case persistent
+        case superseded
+        case shutdown
+    }
+
+    @MainActor
+    private final class LayoutSendRecords {
+        var failingPlayerID: PlayerID?
+        var attempts: [PlayerID: Int] = [:]
+        var successfulSends: [PlayerID: Int] = [:]
+    }
+
     @Test func hostLaunchArgumentsAreDeterministicAndBounded() {
         let configuration = HostLaunchConfiguration(arguments: [
             "PartyBox", "--ui-testing", "--scenario", "four-way-match",
@@ -831,6 +845,70 @@ struct PartyBoxTests {
                     return
                 }
                 #expect(botFillDeadline > markDeadline)
+            }
+        }
+    }
+
+    @Test(arguments: LobbyLayoutSendFailure.allCases)
+    func lobbyLayoutFailuresRetryOnlyTheAffectedController(_ failure: LobbyLayoutSendFailure) async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let host = PartyHost()
+            let failedSend = CleanupGate()
+            let records = LayoutSendRecords()
+            let coordinator = HostCoordinator(
+                configuration: .init(arguments: ["PartyBox", "--ui-testing", "--disable-effects"]),
+                host: host,
+                layoutSender: { payload, playerID in
+                    guard let failingPlayerID = records.failingPlayerID else {
+                        return await host.sendApplication(payload, to: playerID)
+                    }
+                    records.attempts[playerID, default: 0] += 1
+                    if playerID == failingPlayerID {
+                        if records.attempts[playerID] == 1 {
+                            await failedSend.wait()
+                            return false
+                        }
+                        if failure == .persistent { return false }
+                    }
+                    let sent = await host.sendApplication(payload, to: playerID)
+                    if sent { records.successfulSends[playerID, default: 0] += 1 }
+                    return sent
+                }
+            )
+            let captain = PartyClient(displayName: "Captain")
+            let teammate = PartyClient(displayName: "Teammate")
+            try await withHostCleanup(coordinator, clients: [captain, teammate], gates: [failedSend]) {
+                await coordinator.start()
+                let port = try #require(host.port)
+                await captain.connect(host: "127.0.0.1", port: port)
+                await teammate.connect(host: "127.0.0.1", port: port)
+                let captainID = try #require(captain.player?.id)
+                let teammateID = try #require(teammate.player?.id)
+                try await waitUntil {
+                    coordinator.statusMessage == "Teammate joined" &&
+                    coordinator.botReconciliationIDForTesting == nil && !coordinator.layoutBroadcastInProgressForTesting
+                }
+
+                records.failingPlayerID = teammateID
+                coordinator.requestLayoutBroadcast()
+                let broadcast = try #require(coordinator.layoutBroadcastTaskForTesting)
+                try await waitUntil { failedSend.isWaiting && records.successfulSends[captainID] == 1 }
+
+                switch failure {
+                case .superseded: coordinator.requestLayoutBroadcast()
+                case .shutdown: await coordinator.stop()
+                case .transient, .persistent: break
+                }
+                failedSend.release()
+                await broadcast.value
+
+                #expect(records.attempts[captainID] == (failure == .superseded ? 2 : 1))
+                #expect(records.attempts[teammateID] == (failure == .shutdown ? 1 : 2))
+                #expect(records.successfulSends[teammateID, default: 0] ==
+                    (failure == .transient || failure == .superseded ? 1 : 0))
+                #expect(!coordinator.layoutBroadcastInProgressForTesting)
             }
         }
     }
