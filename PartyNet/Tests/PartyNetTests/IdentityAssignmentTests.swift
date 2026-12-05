@@ -52,6 +52,7 @@ struct IdentityAssignmentTests {
             #expect(botPlayer.kind == .bot)
             #expect(humanPlayer.kind == .human)
             #expect(untrustedPlayer.kind == .human)
+            #expect(host.updateMark(.circle, for: untrustedPlayer.id) == .rejected)
             #expect(!host.assignMark(.circle, to: untrustedPlayer.id))
 
             let replacement = PartyClient(
@@ -64,6 +65,14 @@ struct IdentityAssignmentTests {
                 host.players.first { host.controllerID(for: $0.id) == humanID }?.displayName == "Ada Reconnected"
             }
             #expect(host.players.first { host.controllerID(for: $0.id) == humanID }?.mark == .circle)
+            #expect(host.updateMark(.circle, for: humanPlayer.id) == .unchanged)
+            #expect(host.assignMark(.circle, to: humanPlayer.id))
+
+            #expect(host.updateMark(.square, for: humanPlayer.id) == .changed)
+            #expect(host.players.first { $0.id == humanPlayer.id }?.mark == .square)
+            #expect(host.players.first { $0.id == botPlayer.id }?.mark == .circle)
+            #expect(host.assignMark(.triangle, to: humanPlayer.id))
+            #expect(host.players.first { $0.id == humanPlayer.id }?.mark == .triangle)
 
             await replacement.stop()
             await human.stop()
