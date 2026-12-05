@@ -160,15 +160,61 @@ struct PartyBoxTests {
         }
     }
 
-    @MainActor
-    private final class LayoutLog {
-        private var layouts: [ControllerLayout] = []
+    private actor ControllerConnection {
+        let displayName: String
+        let welcomeNumber: Int
+        private var welcomes = 0
+        private var matchedConnection: ObjectIdentifier?
 
-        var latest: ControllerLayout? { layouts.last }
+        init(displayName: String, welcomeNumber: Int = 1) {
+            self.displayName = displayName
+            self.welcomeNumber = welcomeNumber
+        }
+
+        func matches(_ connection: ObjectIdentifier, sending message: HostMessage) -> Bool {
+            if case .welcome(let welcome) = message, welcome.player.displayName == displayName {
+                welcomes += 1
+                if welcomes == welcomeNumber { matchedConnection = connection }
+            }
+            return matchedConnection == connection
+        }
+    }
+
+    @MainActor
+    private final class PresentationLog {
+        private(set) var presentations: [HostPresentation] = []
+
+        var latest: ControllerLayout? {
+            for case .layout(let layout) in presentations.reversed() { return layout }
+            return nil
+        }
+
         var menuSelections: [Int] {
-            layouts.compactMap {
-                guard case .menu(let menu) = $0 else { return nil }
+            presentations.compactMap {
+                guard case .layout(.menu(let menu)) = $0 else { return nil }
                 return menu.selected
+            }
+        }
+
+        var roster: [PlayerInfo]? {
+            for case .roster(let players) in presentations.reversed() { return players }
+            return nil
+        }
+
+        var resultIDs: [UUID] {
+            presentations.compactMap {
+                switch $0 {
+                case .matchCompleted(let record), .matchDrawn(let record): record.id
+                case .cupCompleted(let record): record.id
+                default: nil
+                }
+            }
+        }
+
+        var cueIDs: [UUID] {
+            presentations.compactMap {
+                guard case .deviceCue(let cue) = $0 else { return nil }
+                return cue.id
             }
         }
 
@@ -177,22 +223,20 @@ struct PartyBoxTests {
             return Task { [weak self] in
                 for await event in events {
                     guard case .application(let payload) = event,
-                          let layout = Self.decode(payload) else { continue }
-                    self?.layouts.append(layout)
+                          let presentation = try? PartyBoxWireCodec.decode(HostPresentation.self, from: payload) else { continue }
+                    self?.presentations.append(presentation)
                 }
             }
         }
 
         nonisolated static func menu(in message: HostMessage) -> MenuLayout? {
-            guard case .application(let payload) = message,
-                  case .menu(let menu)? = decode(payload) else { return nil }
+            guard case .layout(.menu(let menu))? = decode(message) else { return nil }
             return menu
         }
 
-        private nonisolated static func decode(_ payload: Data) -> ControllerLayout? {
-            guard let presentation = try? PartyBoxWireCodec.decode(HostPresentation.self, from: payload),
-                  case .layout(let layout) = presentation else { return nil }
-            return layout
+        nonisolated static func decode(_ message: HostMessage) -> HostPresentation? {
+            guard case .application(let payload) = message else { return nil }
+            return try? PartyBoxWireCodec.decode(HostPresentation.self, from: payload)
         }
     }
 
@@ -568,7 +612,7 @@ struct PartyBoxTests {
             try PartyBoxWireCodec.encode(HostPresentation.layout(layout))
         }
 
-        let payload = try #require(coordinator.encodedLayoutPresentation(layout))
+        let payload = try #require(coordinator.encodedLayoutPresentationForTesting(layout, for: bottom))
         let presentation = try PartyBoxWireCodec.decode(HostPresentation.self, from: payload)
         guard case .layout(.game(let envelope)) = presentation else {
             Issue.record("Expected a game controller fallback")
@@ -589,6 +633,66 @@ struct PartyBoxTests {
         let url = try #require(Bundle(for: FixtureBundleMarker.self)
             .url(forResource: "unavailable-screen", withExtension: "json"))
         #expect(encoded == (try Data(contentsOf: url)))
+    }
+
+    @Test func oversizedMenuFallbackUsesTheRecipientsCaptainStatus() async throws {
+        let coordinator = HostCoordinator(configuration: .init(arguments: [
+            "PartyBox", "--ui-testing", "--scenario", "menu", "--disable-effects",
+        ]))
+        try await withHostCleanup(coordinator) {
+            await coordinator.start()
+            #expect(coordinator.captainID == bottom)
+            let layout = ControllerLayout.menu(.init(items: [String(repeating: "x", count: 66_000)], details: [], selected: 0))
+            #expect(throws: PartyBoxWireError.self) {
+                try PartyBoxWireCodec.encode(HostPresentation.layout(layout))
+            }
+            for playerID in [bottom, top] {
+                let payload = try #require(coordinator.encodedLayoutPresentationForTesting(layout, for: playerID))
+                let presentation = try PartyBoxWireCodec.decode(HostPresentation.self, from: payload)
+                guard case .layout(.lobby(let lobby)) = presentation else {
+                    Issue.record("Expected a sendable lobby fallback")
+                    continue
+                }
+                #expect(lobby.captainID == bottom)
+                #expect(lobby.isCaptain == (playerID == bottom))
+            }
+        }
+    }
+
+    @Test func reactionCooldownResetsWhenTheHostRestarts() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let now = ContinuousClock().now
+            let coordinator = HostCoordinator(
+                configuration: .init(arguments: ["PartyBox", "--ui-testing", "--disable-effects"]),
+                presentationNow: { now }
+            )
+            let original = PartyClient(displayName: "Original")
+            let replacement = PartyClient(displayName: "Replacement")
+            try await withHostCleanup(coordinator, clients: [original, replacement]) {
+                await coordinator.start()
+                let port = try #require(coordinator.host.port)
+                await original.connect(host: "127.0.0.1", port: port)
+                let playerID = try #require(original.player?.id)
+                let reaction = try #require(SpectatorScreenFactory.reactions.first)
+                coordinator.addReactionForTesting(reaction, from: playerID)
+                coordinator.addReactionForTesting(reaction, from: playerID)
+                #expect(coordinator.reactionBursts.count == 1)
+
+                await coordinator.stop()
+                await original.stop()
+                await coordinator.start()
+                let restartedPort = try #require(coordinator.host.port)
+                await replacement.connect(host: "127.0.0.1", port: restartedPort)
+                let reusedPlayerID = try #require(replacement.player?.id)
+                #expect(reusedPlayerID == playerID)
+                #expect(coordinator.reactionBursts.isEmpty)
+
+                coordinator.addReactionForTesting(reaction, from: reusedPlayerID)
+                #expect(coordinator.reactionBursts.map(\.emoji) == [reaction])
+            }
+        }
     }
 
     @Test(arguments: ["four-way-match", "cup-final-match"])
@@ -794,11 +898,11 @@ struct PartyBoxTests {
                 let markDeadline = markTime.advanced(by: .seconds(300))
                 #expect(captainMark == .diamond)
                 #expect(coordinator.displayWake(at: markTime) == .grace(until: markDeadline))
-                try await waitUntil { !coordinator.layoutBroadcastInProgressForTesting }
+                try await waitUntil { !coordinator.controllerDeliveryInProgressForTesting }
 
                 let ignoredTime = markTime.advanced(by: .seconds(1))
                 coordinator.handleLobbyAction(.selectMark(.diamond), from: captainID, now: ignoredTime)
-                #expect(!coordinator.layoutBroadcastInProgressForTesting)
+                #expect(!coordinator.controllerDeliveryInProgressForTesting)
                 #expect(coordinator.displayWake(at: ignoredTime) == .grace(until: markDeadline))
 
                 coordinator.handleLobbyAction(.selectMark(.square), from: captainID, now: ignoredTime)
@@ -945,14 +1049,15 @@ struct PartyBoxTests {
         }
     }
 
-    @Test func stalledLayoutWriteDoesNotBlockHealthyOrReconnectingController() async throws {
+    @Test(.timeLimit(.minutes(1))) func stalledLayoutWriteDoesNotBlockHealthyOrReconnectingController() async throws {
         try await withDependencies {
             $0.continuousClock = ContinuousClock()
         } operation: {
             let stalledWrite = CleanupGate()
+            let writeClock = AnyClock(TestClock())
             let host = PartyHost(transportFactory: { inputs in
-                HostTransport(inputs: inputs, controlSender: { connection, message in
-                    if let menu = LayoutLog.menu(in: message), menu.selected == 0, !menu.control.isCaptain {
+                HostTransport(inputs: inputs, controlWriteClock: writeClock, controlSender: { connection, message in
+                    if let menu = PresentationLog.menu(in: message), menu.selected == 0, !menu.control.isCaptain {
                         await stalledWrite.wait()
                     }
                     try Task.checkCancellation()
@@ -965,8 +1070,8 @@ struct PartyBoxTests {
             )
             let captain = PartyClient(displayName: "Captain")
             let peer = PartyClient(displayName: "Stalled Peer")
-            let captainLayouts = LayoutLog()
-            let peerLayouts = LayoutLog()
+            let captainLayouts = PresentationLog()
+            let peerLayouts = PresentationLog()
             let captainListener = captainLayouts.observe(captain)
             let peerListener = peerLayouts.observe(peer)
             defer {
@@ -1004,22 +1109,23 @@ struct PartyBoxTests {
 
                 stalledWrite.release()
                 try await waitUntil {
-                    peerLayouts.menuSelections.last == 2 && !coordinator.layoutBroadcastInProgressForTesting
+                    peerLayouts.menuSelections.last == 2 && !coordinator.controllerDeliveryInProgressForTesting
                 }
                 #expect(peerLayouts.menuSelections == [0, 2])
             }
         }
     }
 
-    @Test func stoppedLayoutDeliveryCannotConsumeUpdatesFromRestartedHost() async throws {
+    @Test(.timeLimit(.minutes(1))) func stoppedLayoutDeliveryCannotConsumeUpdatesFromRestartedHost() async throws {
         try await withDependencies {
             $0.continuousClock = ContinuousClock()
         } operation: {
             let oldWrite = CleanupGate()
             let newWrite = CleanupGate()
+            let writeClock = AnyClock(TestClock())
             let host = PartyHost(transportFactory: { inputs in
-                HostTransport(inputs: inputs, controlSender: { connection, message in
-                    if LayoutLog.menu(in: message)?.selected == 0 {
+                HostTransport(inputs: inputs, controlWriteClock: writeClock, controlSender: { connection, message in
+                    if PresentationLog.menu(in: message)?.selected == 0 {
                         if await oldWrite.isWaiting {
                             await newWrite.wait()
                         } else {
@@ -1037,7 +1143,7 @@ struct PartyBoxTests {
             let controllerID = ControllerID()
             let original = PartyClient(controllerID: controllerID, displayName: "Captain")
             let reconnected = PartyClient(controllerID: controllerID, displayName: "Captain")
-            let newLayouts = LayoutLog()
+            let newLayouts = PresentationLog()
             let listener = newLayouts.observe(reconnected)
             defer { listener.cancel() }
 
@@ -1050,7 +1156,7 @@ struct PartyBoxTests {
 
                 coordinator.perform(.select)
                 try await waitUntil { oldWrite.isWaiting }
-                let oldDelivery = try #require(coordinator.layoutDeliveryTaskForTesting(for: controllerID))
+                let oldDelivery = try #require(coordinator.controllerDeliveryTaskForTesting(for: controllerID))
                 coordinator.perform(.down)
                 #expect(coordinator.menuSelection == 1)
                 await coordinator.stop()
@@ -1073,13 +1179,294 @@ struct PartyBoxTests {
                 // Finish the old worker while the new worker still owns this controller's slot.
                 oldWrite.release()
                 await oldDelivery.value
-                #expect(coordinator.layoutDeliveryTaskForTesting(for: controllerID) != nil)
+                #expect(coordinator.controllerDeliveryTaskForTesting(for: controllerID) != nil)
 
                 newWrite.release()
                 try await waitUntil {
-                    newLayouts.menuSelections.last == 2 && !coordinator.layoutBroadcastInProgressForTesting
+                    newLayouts.menuSelections.last == 2 && !coordinator.controllerDeliveryInProgressForTesting
                 }
                 #expect(newLayouts.menuSelections == [0, 2])
+            }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func stalledRosterAndResultWritesOnlyDelayTheirOwnController() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let rosterGate = CleanupGate()
+            let resultGate = CleanupGate()
+            let writeClock = AnyClock(TestClock())
+            let stalled = ControllerConnection(displayName: "Captain")
+            let host = PartyHost(transportFactory: { inputs in
+                HostTransport(inputs: inputs, controlWriteClock: writeClock) { connection, message in
+                    if await stalled.matches(ObjectIdentifier(connection), sending: message) {
+                        switch PresentationLog.decode(message) {
+                        case .roster(let players) where players.contains(where: { $0.displayName == "First rename" }):
+                            await rosterGate.wait()
+                        case .matchCompleted:
+                            await resultGate.wait()
+                        default: break
+                        }
+                    }
+                    try Task.checkCancellation()
+                    try await connection.send(message)
+                }
+            })
+            let coordinator = HostCoordinator(
+                configuration: .init(arguments: ["PartyBox", "--ui-testing", "--disable-effects"]), host: host
+            )
+            let captain = PartyClient(displayName: "Captain")
+            let peer = PartyClient(displayName: "Peer")
+            let captainLog = PresentationLog()
+            let peerLog = PresentationLog()
+            let captainListener = captainLog.observe(captain)
+            let peerListener = peerLog.observe(peer)
+            defer {
+                captainListener.cancel()
+                peerListener.cancel()
+            }
+
+            try await withHostCleanup(coordinator, clients: [captain, peer], gates: [rosterGate, resultGate]) {
+                await coordinator.start()
+                let port = try #require(host.port)
+                await captain.connect(host: "127.0.0.1", port: port)
+                let captainID = try #require(captain.player?.id)
+                await peer.connect(host: "127.0.0.1", port: port)
+                try await waitUntil {
+                    coordinator.captainID == captainID && captainLog.roster?.count == 2 && peerLog.roster?.count == 2
+                }
+
+                await captain.rename(to: "First rename")
+                try await waitUntil { rosterGate.isWaiting }
+                await captain.rename(to: "Second rename")
+                try await waitUntil {
+                    peerLog.roster?.contains(where: { $0.displayName == "Second rename" }) == true
+                }
+                await captain.rename(to: "Latest rename")
+                try await waitUntil {
+                    peerLog.roster?.contains(where: { $0.displayName == "Latest rename" }) == true
+                }
+                #expect(captainLog.roster?.contains(where: { $0.displayName == "Latest rename" }) == false)
+                rosterGate.release()
+                try await waitUntil { captainLog.roster == peerLog.roster }
+                #expect(!captainLog.presentations.contains {
+                    guard case .roster(let roster) = $0 else { return false }
+                    return roster.contains(where: { $0.displayName == "Second rename" })
+                })
+
+                coordinator.perform(.select)
+                let outcome = gameOutcome(for: host.players, winner: captainID)
+                var recordIDs: [UUID] = []
+                for _ in 0..<2 {
+                    coordinator.perform(.select)
+                    try #require(coordinator.phase == .playing)
+                    let finishing = Task { await coordinator.finishCurrentMatchForTesting(outcome) }
+                    defer { finishing.cancel() }
+                    try await waitUntil {
+                        guard resultGate.isWaiting, case .gameOver = coordinator.phase else { return false }
+                        return true
+                    }
+                    await finishing.value
+                    let recordID = try #require(coordinator.historyRecords.first?.id)
+                    recordIDs.append(recordID)
+                    try await waitUntil { [recordIDs] in peerLog.resultIDs == recordIDs }
+                }
+                #expect(captainLog.resultIDs.isEmpty)
+                resultGate.release()
+                try await waitUntil { captainLog.resultIDs == recordIDs }
+            }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func replayingACupResultDoesNotBlockHostEvents() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let replayGate = CleanupGate()
+            let writeClock = AnyClock(TestClock())
+            let replayConnection = ControllerConnection(displayName: "Peer", welcomeNumber: 2)
+            let host = PartyHost(transportFactory: { inputs in
+                HostTransport(inputs: inputs, controlWriteClock: writeClock) { connection, message in
+                    if await replayConnection.matches(ObjectIdentifier(connection), sending: message),
+                       case .cupCompleted? = PresentationLog.decode(message) {
+                        await replayGate.wait()
+                    }
+                    try Task.checkCancellation()
+                    try await connection.send(message)
+                }
+            })
+            let coordinator = HostCoordinator(
+                configuration: .init(arguments: ["PartyBox", "--ui-testing", "--disable-effects"]), host: host
+            )
+            let captain = PartyClient(displayName: "Captain")
+            let peer = PartyClient(displayName: "Peer")
+            let arrival = PartyClient(displayName: "Arrival")
+            let captainLog = PresentationLog()
+            let peerLog = PresentationLog()
+            let captainListener = captainLog.observe(captain)
+            let peerListener = peerLog.observe(peer)
+            defer {
+                captainListener.cancel()
+                peerListener.cancel()
+            }
+
+            try await withHostCleanup(coordinator, clients: [captain, peer, arrival], gates: [replayGate]) {
+                await coordinator.start()
+                let port = try #require(host.port)
+                await captain.connect(host: "127.0.0.1", port: port)
+                let captainID = try #require(captain.player?.id)
+                await peer.connect(host: "127.0.0.1", port: port)
+                let peerID = try #require(peer.player?.id)
+                try await waitUntil { coordinator.captainID == captainID && captainLog.roster?.count == 2 }
+
+                enterCupSetup(coordinator)
+                for index in 0..<3 {
+                    if index > 0 { coordinator.perform(.down) }
+                    coordinator.perform(.select)
+                }
+                try #require(coordinator.selectedCupGameIDs.count == 3)
+                let outcome = gameOutcome(for: host.players, winner: captainID)
+                let readyTime = ContinuousClock().now
+                for event in 0..<3 {
+                    coordinator.perform(.select, source: .controller(peerID), now: readyTime.advanced(by: .seconds(event)))
+                    try #require(coordinator.phase == .playing)
+                    await coordinator.finishCurrentMatchForTesting(outcome)
+                }
+                guard case .cupComplete(let cup) = coordinator.phase else {
+                    Issue.record("Expected the completed Cup")
+                    return
+                }
+                let results = cup.matchRecordIDs + [cup.id]
+                try await waitUntil { captainLog.resultIDs == results && peerLog.resultIDs == results }
+
+                await peer.interruptForTesting()
+                try await waitUntil { host.players.contains { $0.id == peerID && !$0.isConnected } }
+                await peer.connect(host: "127.0.0.1", port: port)
+                try #require(peer.player?.id == peerID)
+                try await waitUntil { replayGate.isWaiting }
+                await arrival.connect(host: "127.0.0.1", port: port)
+                try await waitUntil {
+                    coordinator.statusMessage == "Arrival joined" &&
+                        captainLog.roster?.contains(where: { $0.displayName == "Arrival" }) == true
+                }
+                #expect(peerLog.resultIDs == results)
+
+                replayGate.release()
+                try await waitUntil { peerLog.resultIDs == results + [cup.id] }
+            }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func queuedCuesDropExpiredAndExcessEffectsInOrder() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let expiryGate = CleanupGate()
+            let capacityGate = CleanupGate()
+            let writeClock = AnyClock(TestClock())
+            let firstCue = DeviceCue(colorHex: "#FF9F0A")
+            let secondCue = DeviceCue(colorHex: "#FF9F0A")
+            let host = PartyHost(transportFactory: { inputs in
+                HostTransport(inputs: inputs, controlWriteClock: writeClock) { connection, message in
+                    if case .deviceCue(let cue)? = PresentationLog.decode(message) {
+                        if cue.id == firstCue.id { await expiryGate.wait() }
+                        if cue.id == secondCue.id { await capacityGate.wait() }
+                    }
+                    try Task.checkCancellation()
+                    try await connection.send(message)
+                }
+            })
+            var now = ContinuousClock().now
+            let coordinator = HostCoordinator(
+                configuration: .init(arguments: ["PartyBox", "--ui-testing", "--disable-effects"]),
+                host: host, presentationNow: { now }
+            )
+            let captain = PartyClient(displayName: "Captain")
+            let peer = PartyClient(displayName: "Peer")
+            let captainLog = PresentationLog()
+            let peerLog = PresentationLog()
+            let captainListener = captainLog.observe(captain)
+            let peerListener = peerLog.observe(peer)
+            defer {
+                captainListener.cancel()
+                peerListener.cancel()
+            }
+
+            try await withHostCleanup(coordinator, clients: [captain, peer], gates: [expiryGate, capacityGate]) {
+                await coordinator.start()
+                let port = try #require(host.port)
+                await captain.connect(host: "127.0.0.1", port: port)
+                let captainID = try #require(captain.player?.id)
+                await peer.connect(host: "127.0.0.1", port: port)
+                let peerID = try #require(peer.player?.id)
+                try await waitUntil { coordinator.captainID == captainID && captainLog.roster?.count == 2 }
+                coordinator.perform(.select)
+                coordinator.perform(.select)
+                try #require(coordinator.phase == .playing)
+
+                let expired = DeviceCue(colorHex: "#FF0000")
+                let expiryMarker = DeviceCue(colorHex: "#FFFFFF")
+                coordinator.handleGameEventsForTesting([
+                    .deviceCue(peerID, firstCue), .deviceCue(peerID, expired), .deviceCue(captainID, expiryMarker),
+                ])
+                try await waitUntil { expiryGate.isWaiting && captainLog.cueIDs.contains(expiryMarker.id) }
+
+                now = now.advanced(by: .milliseconds(250))
+                let fresh = DeviceCue(colorHex: "#00FF00")
+                coordinator.handleGameEventsForTesting([.deviceCue(peerID, fresh)])
+                expiryGate.release()
+                try await waitUntil { peerLog.cueIDs.contains(fresh.id) }
+                #expect(!peerLog.cueIDs.contains(expired.id))
+
+                coordinator.handleGameEventsForTesting([.deviceCue(peerID, secondCue)])
+                try await waitUntil { capacityGate.isWaiting }
+                let burst = (0..<10).map { _ in DeviceCue(colorHex: "#0000FF") }
+                let burstMarker = DeviceCue(colorHex: "#FFFFFF")
+                coordinator.handleGameEventsForTesting(
+                    burst.map { .deviceCue(peerID, $0) } + [.deviceCue(captainID, burstMarker)]
+                )
+                try await waitUntil { captainLog.cueIDs.contains(burstMarker.id) }
+                capacityGate.release()
+                let burstIDs = burst.map(\.id)
+                try await waitUntil { peerLog.cueIDs.contains(burstIDs[9]) }
+                #expect(peerLog.cueIDs.filter { burstIDs.contains($0) } == Array(burstIDs.suffix(8)))
+            }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func failedStartLetsTheOldControllerWorkerRemoveItsEntry() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let gate = CleanupGate()
+            let writeClock = AnyClock(TestClock())
+            let host = PartyHost(transportFactory: { inputs in
+                HostTransport(inputs: inputs, controlWriteClock: writeClock) { connection, message in
+                    if PresentationLog.menu(in: message) != nil { await gate.wait() }
+                    try Task.checkCancellation()
+                    try await connection.send(message)
+                }
+            })
+            let coordinator = HostCoordinator(
+                configuration: .init(arguments: ["PartyBox", "--ui-testing", "--disable-effects"]), host: host
+            )
+            let controllerID = ControllerID()
+            let client = PartyClient(controllerID: controllerID, displayName: "Captain")
+            try await withHostCleanup(coordinator, clients: [client], gates: [gate]) {
+                await coordinator.start()
+                let port = try #require(host.port)
+                await client.connect(host: "127.0.0.1", port: port)
+                let playerID = try #require(client.player?.id)
+                try await waitUntil { coordinator.captainID == playerID }
+                coordinator.perform(.select)
+                try await waitUntil { gate.isWaiting }
+                let worker = try #require(coordinator.controllerDeliveryTaskForTesting(for: controllerID))
+
+                await coordinator.simulateSuspendedStartFailureForTesting {}
+                gate.release()
+                await worker.value
+                #expect(coordinator.controllerDeliveryTaskForTesting(for: controllerID) == nil)
             }
         }
     }
@@ -1287,7 +1674,7 @@ struct PartyBoxTests {
                 coordinator.perform(.select, source: .controller(ids[1]))
                 #expect(coordinator.readyPlayerIDs == [ids[1]])
                 coordinator.perform(.down)
-                try await waitUntil { !coordinator.layoutBroadcastInProgressForTesting }
+                try await waitUntil { !coordinator.controllerDeliveryInProgressForTesting }
                 let broadcastsBeforeRejection = coordinator.layoutBroadcastRequestCountForTesting
                 coordinator.perform(.select)
                 #expect(coordinator.selectedCupGameIDs == selected)
@@ -1561,7 +1948,9 @@ struct PartyBoxTests {
                 ControllerCommand.lobby(.setBotFillTarget(6))
             )
             #expect(await captain.sendApplication(botCommand))
-            try await waitUntil(timeout: .seconds(5)) { coordinator.activeBotCount == 6 }
+            try await waitUntil(timeout: .seconds(5)) {
+                coordinator.activeBotCount == 6 && coordinator.readyBotClientCountForTesting == 6
+            }
             #expect(Set(coordinator.host.players.map(\.mark)).count == coordinator.host.players.count)
             #expect(coordinator.connectedHumanCount == 1)
             #expect(coordinator.requiredReadyCount == 1)
@@ -1771,7 +2160,7 @@ struct PartyBoxTests {
                 coordinator.setBotDrainFinishedForTesting { oldDrainFinished = $0 == oldID || oldDrainFinished }
                 await coordinator.start()
                 try await waitUntil(timeout: .seconds(5)) {
-                    coordinator.activeBotCount == 1 && !coordinator.layoutBroadcastInProgressForTesting
+                    coordinator.activeBotCount == 1 && !coordinator.controllerDeliveryInProgressForTesting
                 }
                 let broadcastCount = coordinator.layoutBroadcastRequestCountForTesting
                 gate.release()
@@ -1891,6 +2280,17 @@ struct PartyBoxTests {
         HostCoordinator(configuration: .init(arguments: ["PartyBox", "--ui-testing", "--disable-effects"]))
     }
 
+    private func gameOutcome(for players: [PlayerInfo], winner: PlayerID) -> GameOutcome {
+        GameOutcome(
+            title: "MATCH OVER", subtitle: "Done", winner: winner,
+            playerOutcomes: players.map { .init(playerID: $0.id, outcome: $0.id == winner ? .won : .lost) },
+            metrics: [],
+            standings: players.enumerated().map {
+                .init(playerID: $0.element.id, rank: $0.offset + 1, score: 100 - $0.offset)
+            }
+        )
+    }
+
     private func playMatchAndReturnToLobby(_ coordinator: HostCoordinator, winner: PlayerID) async throws {
         coordinator.perform(.select)
         coordinator.perform(.select)
@@ -1917,6 +2317,7 @@ struct PartyBoxTests {
     @MainActor
     private func waitUntil(
         timeout: Duration = .seconds(3),
+        sourceLocation: SourceLocation = #_sourceLocation,
         condition: @escaping @MainActor () -> Bool
     ) async throws {
         let clock = ContinuousClock()
@@ -1924,7 +2325,7 @@ struct PartyBoxTests {
         while !condition(), clock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
-        try #require(condition())
+        try #require(condition(), sourceLocation: sourceLocation)
     }
 
     @MainActor
