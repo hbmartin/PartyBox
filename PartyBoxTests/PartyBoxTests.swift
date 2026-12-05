@@ -160,6 +160,42 @@ struct PartyBoxTests {
         }
     }
 
+    @MainActor
+    private final class LayoutLog {
+        private var layouts: [ControllerLayout] = []
+
+        var latest: ControllerLayout? { layouts.last }
+        var menuSelections: [Int] {
+            layouts.compactMap {
+                guard case .menu(let menu) = $0 else { return nil }
+                return menu.selected
+            }
+        }
+
+        func observe(_ client: PartyClient) -> Task<Void, Never> {
+            let events = client.events
+            return Task { [weak self] in
+                for await event in events {
+                    guard case .application(let payload) = event,
+                          let layout = Self.decode(payload) else { continue }
+                    self?.layouts.append(layout)
+                }
+            }
+        }
+
+        nonisolated static func menu(in message: HostMessage) -> MenuLayout? {
+            guard case .application(let payload) = message,
+                  case .menu(let menu)? = decode(payload) else { return nil }
+            return menu
+        }
+
+        private nonisolated static func decode(_ payload: Data) -> ControllerLayout? {
+            guard let presentation = try? PartyBoxWireCodec.decode(HostPresentation.self, from: payload),
+                  case .layout(let layout) = presentation else { return nil }
+            return layout
+        }
+    }
+
     @Test func hostLaunchArgumentsAreDeterministicAndBounded() {
         let configuration = HostLaunchConfiguration(arguments: [
             "PartyBox", "--ui-testing", "--scenario", "four-way-match",
@@ -909,6 +945,145 @@ struct PartyBoxTests {
         }
     }
 
+    @Test func stalledLayoutWriteDoesNotBlockHealthyOrReconnectingController() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let stalledWrite = CleanupGate()
+            let host = PartyHost(transportFactory: { inputs in
+                HostTransport(inputs: inputs, controlSender: { connection, message in
+                    if let menu = LayoutLog.menu(in: message), menu.selected == 0, !menu.control.isCaptain {
+                        await stalledWrite.wait()
+                    }
+                    try Task.checkCancellation()
+                    try await connection.send(message)
+                })
+            })
+            let coordinator = HostCoordinator(
+                configuration: .init(arguments: ["PartyBox", "--ui-testing", "--disable-effects"]),
+                host: host
+            )
+            let captain = PartyClient(displayName: "Captain")
+            let peer = PartyClient(displayName: "Stalled Peer")
+            let captainLayouts = LayoutLog()
+            let peerLayouts = LayoutLog()
+            let captainListener = captainLayouts.observe(captain)
+            let peerListener = peerLayouts.observe(peer)
+            defer {
+                captainListener.cancel()
+                peerListener.cancel()
+            }
+
+            try await withHostCleanup(coordinator, clients: [captain, peer], gates: [stalledWrite]) {
+                await coordinator.start()
+                let port = try #require(host.port)
+                await captain.connect(host: "127.0.0.1", port: port)
+                let captainID = try #require(captain.player?.id)
+                try await waitUntil { coordinator.captainID == captainID }
+                await peer.connect(host: "127.0.0.1", port: port)
+                let peerID = try #require(peer.player?.id)
+                try await waitUntil { coordinator.connectedHumanCount == 2 }
+
+                coordinator.perform(.select)
+                try await waitUntil { stalledWrite.isWaiting && captainLayouts.menuSelections.last == 0 }
+                coordinator.perform(.down)
+                try await waitUntil { captainLayouts.menuSelections.last == 1 }
+                coordinator.perform(.down)
+                try await waitUntil { captainLayouts.menuSelections.last == 2 }
+
+                await captain.interruptForTesting()
+                try await waitUntil { coordinator.captainID == peerID }
+                captain.reconnectAfterForeground()
+                try await waitUntil {
+                    guard case .menu(let menu)? = captainLayouts.latest else { return false }
+                    return coordinator.statusMessage == "Captain reconnected" &&
+                        menu.selected == 2 && menu.control.captainID == peerID && !menu.control.isCaptain
+                }
+                #expect(captain.player?.id == captainID)
+                #expect(peerLayouts.menuSelections.isEmpty)
+
+                stalledWrite.release()
+                try await waitUntil {
+                    peerLayouts.menuSelections.last == 2 && !coordinator.layoutBroadcastInProgressForTesting
+                }
+                #expect(peerLayouts.menuSelections == [0, 2])
+            }
+        }
+    }
+
+    @Test func stoppedLayoutDeliveryCannotConsumeUpdatesFromRestartedHost() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let oldWrite = CleanupGate()
+            let newWrite = CleanupGate()
+            let host = PartyHost(transportFactory: { inputs in
+                HostTransport(inputs: inputs, controlSender: { connection, message in
+                    if LayoutLog.menu(in: message)?.selected == 0 {
+                        if await oldWrite.isWaiting {
+                            await newWrite.wait()
+                        } else {
+                            await oldWrite.wait()
+                        }
+                    }
+                    try Task.checkCancellation()
+                    try await connection.send(message)
+                })
+            })
+            let coordinator = HostCoordinator(
+                configuration: .init(arguments: ["PartyBox", "--ui-testing", "--disable-effects"]),
+                host: host
+            )
+            let controllerID = ControllerID()
+            let original = PartyClient(controllerID: controllerID, displayName: "Captain")
+            let reconnected = PartyClient(controllerID: controllerID, displayName: "Captain")
+            let newLayouts = LayoutLog()
+            let listener = newLayouts.observe(reconnected)
+            defer { listener.cancel() }
+
+            try await withHostCleanup(coordinator, clients: [original, reconnected], gates: [oldWrite, newWrite]) {
+                await coordinator.start()
+                let port = try #require(host.port)
+                await original.connect(host: "127.0.0.1", port: port)
+                let playerID = try #require(original.player?.id)
+                try await waitUntil { coordinator.captainID == playerID }
+
+                coordinator.perform(.select)
+                try await waitUntil { oldWrite.isWaiting }
+                let oldDelivery = try #require(coordinator.layoutDeliveryTaskForTesting(for: controllerID))
+                coordinator.perform(.down)
+                #expect(coordinator.menuSelection == 1)
+                await coordinator.stop()
+                #expect(oldDelivery.isCancelled)
+                await original.stop()
+
+                await coordinator.start()
+                let reopenedPort = try #require(host.port)
+                await reconnected.connect(host: "127.0.0.1", port: reopenedPort)
+                try await waitUntil {
+                    guard case .lobby(let lobby)? = newLayouts.latest else { return false }
+                    return lobby.isCaptain
+                }
+                coordinator.perform(.select)
+                try await waitUntil { newWrite.isWaiting }
+                coordinator.perform(.down)
+                coordinator.perform(.down)
+                #expect(coordinator.menuSelection == 2)
+
+                // Finish the old worker while the new worker still owns this controller's slot.
+                oldWrite.release()
+                await oldDelivery.value
+                #expect(coordinator.layoutDeliveryTaskForTesting(for: controllerID) != nil)
+
+                newWrite.release()
+                try await waitUntil {
+                    newLayouts.menuSelections.last == 2 && !coordinator.layoutBroadcastInProgressForTesting
+                }
+                #expect(newLayouts.menuSelections == [0, 2])
+            }
+        }
+    }
+
     @Test func stoppedCoordinatorCannotBeRevivedBySuspendedMatchCompletion() async throws {
         let coordinator = HostCoordinator(configuration: .init(arguments: [
             "PartyBox", "--ui-testing", "--scenario", "four-way-match", "--disable-effects",
@@ -1113,11 +1288,11 @@ struct PartyBoxTests {
                 #expect(coordinator.readyPlayerIDs == [ids[1]])
                 coordinator.perform(.down)
                 try await waitUntil { !coordinator.layoutBroadcastInProgressForTesting }
-                let broadcastsBeforeRejection = coordinator.layoutBroadcastCountForTesting
+                let broadcastsBeforeRejection = coordinator.layoutBroadcastRequestCountForTesting
                 coordinator.perform(.select)
                 #expect(coordinator.selectedCupGameIDs == selected)
                 #expect(coordinator.readyPlayerIDs == [ids[1]])
-                #expect(coordinator.layoutBroadcastCountForTesting == broadcastsBeforeRejection)
+                #expect(coordinator.layoutBroadcastRequestCountForTesting == broadcastsBeforeRejection)
 
                 coordinator.perform(.select, source: .controller(ids[2]))
                 #expect(coordinator.phase == .playing)
@@ -1598,11 +1773,11 @@ struct PartyBoxTests {
                 try await waitUntil(timeout: .seconds(5)) {
                     coordinator.activeBotCount == 1 && !coordinator.layoutBroadcastInProgressForTesting
                 }
-                let broadcastCount = coordinator.layoutBroadcastCountForTesting
+                let broadcastCount = coordinator.layoutBroadcastRequestCountForTesting
                 gate.release()
                 try await waitUntil { oldDrainFinished }
                 #expect(coordinator.statusMessage != "A bot could not join")
-                #expect(coordinator.layoutBroadcastCountForTesting == broadcastCount)
+                #expect(coordinator.layoutBroadcastRequestCountForTesting == broadcastCount)
             }
         }
     }
