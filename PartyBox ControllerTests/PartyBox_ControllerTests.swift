@@ -696,6 +696,37 @@ struct PartyBox_ControllerTests {
         }
     }
 
+    @Test func replayedMatchHistoryIsChronologicalAndDeduplicated() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let suiteName = "PartyBoxControllerTests.\(UUID().uuidString)"
+            let defaults = try #require(UserDefaults(suiteName: suiteName))
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let coordinator = ControllerCoordinator(
+                defaults: defaults,
+                configuration: .init(arguments: ["PartyBox Controller", "--ui-testing", "--disable-effects"])
+            )
+            let controllerID = coordinator.client.controllerID
+            func match(endedAt seconds: TimeInterval) -> PersonalMatchRecord {
+                let record = MatchRecord(
+                    gameID: "pong", gameTitle: "Pong", endedAt: Date(timeIntervalSince1970: seconds),
+                    durationSeconds: 5, modifierTitle: nil, participants: [
+                        .init(controllerID: controllerID, displayName: "Ada", colorHex: "#32E6FF", outcome: .won),
+                    ], metrics: []
+                )
+                return PersonalMatchRecord(record: record, controllerID: controllerID)
+            }
+            let newest = match(endedAt: 30)
+            let oldest = match(endedAt: 10)
+            let middle = match(endedAt: 20)
+            for record in [newest, oldest, middle, oldest] {
+                await coordinator.appendPersonalHistoryForTesting(record)
+            }
+            #expect(coordinator.personalHistory == [newest, middle, oldest])
+        }
+    }
+
     @Test func controllerDiagnosticsExportPropagatesFailure() async throws {
         try await withDependencies {
             $0.continuousClock = ContinuousClock()

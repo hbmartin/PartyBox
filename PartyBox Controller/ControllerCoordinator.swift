@@ -683,7 +683,8 @@ final class ControllerCoordinator {
         let result = await historyStore.append(record)
         guard result.wasInserted else { return }
         if !personalHistory.contains(where: { $0.id == record.id }) {
-            personalHistory.insert(record, at: 0)
+            let index = personalHistory.firstIndex { $0.endedAt <= record.endedAt } ?? personalHistory.endIndex
+            personalHistory.insert(record, at: index)
         }
         if let error = result.persistenceErrorDescription {
             matchHistoryPersistenceError = "This match is available for this session but could not be saved: \(error)"
