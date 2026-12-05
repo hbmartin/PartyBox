@@ -741,15 +741,24 @@ struct PartyBoxTests {
                 let markDeadline = markTime.advanced(by: .seconds(300))
                 #expect(captainMark == .diamond)
                 #expect(coordinator.displayWake(at: markTime) == .grace(until: markDeadline))
+                try await waitUntil { !coordinator.layoutBroadcastInProgressForTesting }
 
                 let ignoredTime = markTime.advanced(by: .seconds(1))
                 coordinator.handleLobbyAction(.selectMark(.diamond), from: captainID, now: ignoredTime)
+                #expect(!coordinator.layoutBroadcastInProgressForTesting)
+                #expect(coordinator.displayWake(at: ignoredTime) == .grace(until: markDeadline))
+
                 coordinator.handleLobbyAction(.selectMark(.square), from: captainID, now: ignoredTime)
                 coordinator.handleLobbyAction(.setBotFillTarget(-1), from: captainID, now: ignoredTime)
                 coordinator.handleLobbyAction(.setBotFillTarget(1), from: teammateID, now: ignoredTime)
                 #expect(captainMark == .diamond)
                 #expect(coordinator.botFillTarget == 0)
                 #expect(coordinator.displayWake(at: ignoredTime) == .grace(until: markDeadline))
+
+                let earlierMarkTime = markTime.advanced(by: .seconds(-1))
+                coordinator.handleLobbyAction(.selectMark(.hexagon), from: captainID, now: earlierMarkTime)
+                #expect(captainMark == .hexagon)
+                #expect(coordinator.displayWake(at: markTime) == .grace(until: markDeadline))
 
                 let botFillTime = markTime.advanced(by: .seconds(30))
                 coordinator.handleLobbyAction(.setBotFillTarget(1), from: captainID, now: botFillTime)
