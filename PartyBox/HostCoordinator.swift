@@ -163,7 +163,6 @@ final class HostCoordinator {
     @ObservationIgnored private var currentMatchID: UUID?
     @ObservationIgnored private var pendingGameEventBatches: [[GameEvent]] = []
     @ObservationIgnored private var gameEventOperation: (id: UUID, task: Task<Void, Never>)?
-    @ObservationIgnored private let layoutSender: @MainActor @Sendable (Data, PlayerID) async -> Bool
     @ObservationIgnored private var layoutBroadcastOperation: (id: UUID, task: Task<Void, Never>)?
     @ObservationIgnored private var layoutsNeedBroadcast = false
     @ObservationIgnored private var rosterBroadcastOperation: (id: UUID, task: Task<Void, Never>)?
@@ -180,7 +179,6 @@ final class HostCoordinator {
 #if DEBUG
     @ObservationIgnored private(set) var layoutBroadcastCountForTesting = 0
     var layoutBroadcastInProgressForTesting: Bool { layoutBroadcastOperation != nil }
-    var layoutBroadcastTaskForTesting: Task<Void, Never>? { layoutBroadcastOperation?.task }
     @ObservationIgnored private var startCheckpointForTesting: (@MainActor () async -> Void)?
     @ObservationIgnored private var finishMatchCheckpointForTesting: (@MainActor () async -> Void)?
     @ObservationIgnored private var finishCupCheckpointForTesting: (@MainActor () async -> Void)?
@@ -251,16 +249,11 @@ final class HostCoordinator {
         configuration suppliedConfiguration: HostLaunchConfiguration? = nil,
         historyFileURL: URL? = nil,
         host suppliedHost: PartyHost? = nil,
-        diagnosticsExporter: DiagnosticsExporter? = nil,
-        layoutSender: (@MainActor @Sendable (Data, PlayerID) async -> Bool)? = nil
+        diagnosticsExporter: DiagnosticsExporter? = nil
     ) {
         let configuration = suppliedConfiguration ?? .current
         self.configuration = configuration
-        let host = suppliedHost ?? PartyHost()
-        self.host = host
-        self.layoutSender = layoutSender ?? { payload, playerID in
-            await host.sendApplication(payload, to: playerID)
-        }
+        host = suppliedHost ?? PartyHost()
         records = HostRecords(
             configuration: configuration,
             historyFileURL: historyFileURL,
@@ -1290,7 +1283,7 @@ final class HostCoordinator {
         }
     }
 
-    func requestLayoutBroadcast() {
+    private func requestLayoutBroadcast() {
         layoutsNeedBroadcast = true
         guard layoutBroadcastOperation == nil else { return }
         let operationID = UUID()
@@ -1302,28 +1295,24 @@ final class HostCoordinator {
         layoutBroadcastOperation = (operationID, task)
     }
 
-    private typealias LayoutRecipient = (playerID: PlayerID, controllerID: ControllerID)
-
     private func drainLayoutBroadcasts(operationID: UUID, generation: UUID) async {
         while layoutsNeedBroadcast, isCurrentLayoutBroadcast(operationID: operationID, generation: generation) {
             layoutsNeedBroadcast = false
-            let startedInLobby = phase == .lobby
-            let recipients = host.players.compactMap { player -> LayoutRecipient? in
-                guard player.isConnected, let controllerID = host.controllerID(for: player.id) else { return nil }
-                return (player.id, controllerID)
+            let pending = host.players.compactMap { player -> (PlayerID, ControllerID, Data)? in
+                guard player.isConnected,
+                      let controllerID = host.controllerID(for: player.id),
+                      let payload = encodedLayoutPresentation(layout(for: player.id)) else { return nil }
+                return (player.id, controllerID, payload)
             }
-            let failedPlayers = await sendLayouts(to: recipients)
+            await withTaskGroup(of: Void.self) { group in
+                for (playerID, controllerID, payload) in pending {
+                    group.addTask { await self.sendLayout(payload, to: playerID, controllerID: controllerID) }
+                }
+            }
             guard isCurrentLayoutBroadcast(operationID: operationID, generation: generation) else { break }
 #if DEBUG
             layoutBroadcastCountForTesting += 1
 #endif
-            if startedInLobby, phase == .lobby, !layoutsNeedBroadcast, !failedPlayers.isEmpty {
-                let connectedPlayers = Set(host.players.lazy.filter(\.isConnected).map(\.id))
-                let retryRecipients = recipients.filter {
-                    failedPlayers.contains($0.playerID) && connectedPlayers.contains($0.playerID)
-                }
-                _ = await sendLayouts(to: retryRecipients)
-            }
         }
         if layoutBroadcastOperation?.id == operationID { layoutBroadcastOperation = nil }
     }
@@ -1332,28 +1321,10 @@ final class HostCoordinator {
         !Task.isCancelled && isStarted && lifecycleGeneration == generation && layoutBroadcastOperation?.id == operationID
     }
 
-    private func sendLayouts(to recipients: [LayoutRecipient]) async -> Set<PlayerID> {
-        let pending = recipients.compactMap { recipient -> (LayoutRecipient, Data)? in
-            guard let payload = encodedLayoutPresentation(layout(for: recipient.playerID)) else { return nil }
-            return (recipient, payload)
-        }
-        return await withTaskGroup(of: PlayerID?.self) { group in
-            for (recipient, payload) in pending {
-                group.addTask { await self.sendLayout(payload, to: recipient) }
-            }
-            var failedPlayers: Set<PlayerID> = []
-            for await playerID in group {
-                if let playerID { failedPlayers.insert(playerID) }
-            }
-            return failedPlayers
-        }
-    }
-
-    private func sendLayout(_ payload: Data, to recipient: LayoutRecipient) async -> PlayerID? {
+    private func sendLayout(_ payload: Data, to playerID: PlayerID, controllerID: ControllerID) async {
         guard !Task.isCancelled,
-              host.controllerID(for: recipient.playerID) == recipient.controllerID else { return nil }
-        let sent = await layoutSender(payload, recipient.playerID)
-        return sent ? nil : recipient.playerID
+              host.controllerID(for: playerID) == controllerID else { return }
+        await host.sendApplication(payload, to: playerID)
     }
 
     private func requestRosterBroadcast(_ roster: [PlayerInfo]) {

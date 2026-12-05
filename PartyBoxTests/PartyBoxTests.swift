@@ -1,11 +1,12 @@
 import Dependencies
 import Foundation
+import Network
 import PartyBoxCore
 import PartyGameRuntime
 import PartyGames
-import PartyNet
 import Testing
 @testable import PartyBox
+@testable import PartyNet
 
 @Suite("PartyBox host integration")
 @MainActor
@@ -143,18 +144,20 @@ struct PartyBoxTests {
         case failed
     }
 
-    enum LobbyLayoutSendFailure: CaseIterable, Sendable {
-        case transient
-        case persistent
-        case superseded
-        case shutdown
-    }
+    private actor LobbyLayoutWriteFault {
+        private var isArmed = false
+        private(set) var didFail = false
 
-    @MainActor
-    private final class LayoutSendRecords {
-        var failingPlayerID: PlayerID?
-        var attempts: [PlayerID: Int] = [:]
-        var successfulSends: [PlayerID: Int] = [:]
+        func arm() { isArmed = true }
+
+        func shouldFail(_ message: HostMessage) -> Bool {
+            guard isArmed, case .application(let payload) = message,
+                  let presentation = try? PartyBoxWireCodec.decode(HostPresentation.self, from: payload),
+                  case .layout(.lobby) = presentation else { return false }
+            isArmed = false
+            didFail = true
+            return true
+        }
     }
 
     @Test func hostLaunchArgumentsAreDeterministicAndBounded() {
@@ -849,66 +852,59 @@ struct PartyBoxTests {
         }
     }
 
-    @Test(arguments: LobbyLayoutSendFailure.allCases)
-    func lobbyLayoutFailuresRetryOnlyTheAffectedController(_ failure: LobbyLayoutSendFailure) async throws {
+    @Test func reconnectRestoresCurrentLobbyLayoutAfterTerminalWriteFailure() async throws {
         try await withDependencies {
             $0.continuousClock = ContinuousClock()
         } operation: {
-            let host = PartyHost()
-            let failedSend = CleanupGate()
-            let records = LayoutSendRecords()
+            let writeFault = LobbyLayoutWriteFault()
+            let host = PartyHost(transportFactory: { inputs in
+                HostTransport(inputs: inputs, controlSender: { connection, message in
+                    if await writeFault.shouldFail(message) { throw POSIXError(.EPIPE) }
+                    try await connection.send(message)
+                })
+            })
             let coordinator = HostCoordinator(
                 configuration: .init(arguments: ["PartyBox", "--ui-testing", "--disable-effects"]),
-                host: host,
-                layoutSender: { payload, playerID in
-                    guard let failingPlayerID = records.failingPlayerID else {
-                        return await host.sendApplication(payload, to: playerID)
-                    }
-                    records.attempts[playerID, default: 0] += 1
-                    if playerID == failingPlayerID {
-                        if records.attempts[playerID] == 1 {
-                            await failedSend.wait()
-                            return false
-                        }
-                        if failure == .persistent { return false }
-                    }
-                    let sent = await host.sendApplication(payload, to: playerID)
-                    if sent { records.successfulSends[playerID, default: 0] += 1 }
-                    return sent
-                }
+                host: host
             )
-            let captain = PartyClient(displayName: "Captain")
-            let teammate = PartyClient(displayName: "Teammate")
-            try await withHostCleanup(coordinator, clients: [captain, teammate], gates: [failedSend]) {
+            let client = PartyClient(displayName: "Captain")
+            let events = client.events
+            var latestLayout: ControllerLayout?
+            let layoutListener = Task { @MainActor in
+                for await event in events {
+                    guard case .application(let payload) = event,
+                          let presentation = try? PartyBoxWireCodec.decode(HostPresentation.self, from: payload),
+                          case .layout(let layout) = presentation else { continue }
+                    latestLayout = layout
+                }
+            }
+            defer { layoutListener.cancel() }
+
+            try await withHostCleanup(coordinator, clients: [client]) {
                 await coordinator.start()
                 let port = try #require(host.port)
-                await captain.connect(host: "127.0.0.1", port: port)
-                await teammate.connect(host: "127.0.0.1", port: port)
-                let captainID = try #require(captain.player?.id)
-                let teammateID = try #require(teammate.player?.id)
+                await client.connect(host: "127.0.0.1", port: port)
+                let playerID = try #require(client.player?.id)
                 try await waitUntil {
-                    coordinator.statusMessage == "Teammate joined" &&
-                    coordinator.botReconciliationIDForTesting == nil && !coordinator.layoutBroadcastInProgressForTesting
+                    guard case .lobby(let layout)? = latestLayout else { return false }
+                    return layout.captainID == playerID && layout.isCaptain
                 }
 
-                records.failingPlayerID = teammateID
-                coordinator.requestLayoutBroadcast()
-                let broadcast = try #require(coordinator.layoutBroadcastTaskForTesting)
-                try await waitUntil { failedSend.isWaiting && records.successfulSends[captainID] == 1 }
-
-                switch failure {
-                case .superseded: coordinator.requestLayoutBroadcast()
-                case .shutdown: await coordinator.stop()
-                case .transient, .persistent: break
+                coordinator.perform(.select)
+                try await waitUntil {
+                    if case .menu? = latestLayout { return true }
+                    return false
                 }
-                failedSend.release()
-                await broadcast.value
 
-                #expect(records.attempts[captainID] == (failure == .superseded ? 2 : 1))
-                #expect(records.attempts[teammateID] == (failure == .shutdown ? 1 : 2))
-                #expect(records.successfulSends[teammateID, default: 0] ==
-                    (failure == .transient || failure == .superseded ? 1 : 0))
-                #expect(!coordinator.layoutBroadcastInProgressForTesting)
+                await writeFault.arm()
+                coordinator.perform(.back)
+                try await waitUntil(timeout: .seconds(5)) {
+                    guard case .lobby(let layout)? = latestLayout else { return false }
+                    return coordinator.statusMessage == "Captain reconnected" &&
+                        layout.captainID == playerID && layout.isCaptain
+                }
+                #expect(await writeFault.didFail)
+                #expect(client.player?.id == playerID)
             }
         }
     }
