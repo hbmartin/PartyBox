@@ -609,13 +609,28 @@ struct PartyBoxTests {
             coordinator.expireDisplayWakeGrace(matching: originalDeadline, now: originalDeadline)
             #expect(coordinator.displayWake(at: originalDeadline) == .grace(until: renewedDeadline))
 
-            coordinator.isDisplaySceneActive = false
-            coordinator.perform(.down, now: originalDeadline)
-            #expect(coordinator.displayWake(at: originalDeadline) == .off)
-            coordinator.isDisplaySceneActive = true
-            #expect(coordinator.displayWake(at: originalDeadline) == .grace(until: renewedDeadline))
+            let boundaryActionTime = originalDeadline.advanced(by: .seconds(1))
+            #expect(coordinator.menuSelection == 0)
+            coordinator.perform(.up, source: .controller(top), now: boundaryActionTime)
+            #expect(coordinator.displayWake(at: boundaryActionTime) == .grace(until: renewedDeadline))
 
-            let localActionTime = renewedDeadline.advanced(by: .seconds(-30))
+            coordinator.perform(.up, source: .controller(bottom), now: boundaryActionTime)
+            let boundaryDeadline = boundaryActionTime.advanced(by: .seconds(300))
+            #expect(coordinator.menuSelection == 0)
+            #expect(coordinator.displayWake(at: boundaryActionTime) == .grace(until: boundaryDeadline))
+
+            let cooldownActionTime = boundaryActionTime.advanced(by: .milliseconds(149))
+            coordinator.perform(.up, source: .controller(bottom), now: cooldownActionTime)
+            #expect(coordinator.displayWake(at: cooldownActionTime) == .grace(until: boundaryDeadline))
+
+            let backgroundActionTime = boundaryActionTime.advanced(by: .seconds(2))
+            coordinator.isDisplaySceneActive = false
+            coordinator.perform(.down, now: backgroundActionTime)
+            #expect(coordinator.displayWake(at: backgroundActionTime) == .off)
+            coordinator.isDisplaySceneActive = true
+            #expect(coordinator.displayWake(at: backgroundActionTime) == .grace(until: boundaryDeadline))
+
+            let localActionTime = boundaryDeadline.advanced(by: .seconds(-30))
             coordinator.perform(.up, now: localActionTime)
             let finalDeadline = localActionTime.advanced(by: .seconds(300))
             #expect(coordinator.displayWake(at: localActionTime) == .grace(until: finalDeadline))

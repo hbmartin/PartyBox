@@ -470,8 +470,8 @@ final class HostCoordinator {
             historyRecordCount: historyRecords.count
         )
         let now = suppliedNow ?? ContinuousClock().now
-        let intents = flow.apply(action, source: source, now: now, context: context)
-        if !intents.isEmpty, case .grace = displayWake(at: now) {
+        guard let intents = flow.apply(action, source: source, now: now, context: context) else { return }
+        if case .grace = displayWake(at: now) {
             displayWakeGraceDeadline = now.advanced(by: Self.displayWakeGracePeriod)
         }
         execute(intents)
