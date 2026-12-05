@@ -451,8 +451,10 @@ final class HostCoordinator {
     }
 
     private func renewDisplayWakeGrace(at now: ContinuousClock.Instant) {
-        guard displaySceneState == .active, case .grace = displayWake(at: now) else { return }
-        displayWakeGraceDeadline = now.advanced(by: Self.displayWakeGracePeriod)
+        guard displaySceneState == .active, case .grace(let currentDeadline) = displayWake(at: now) else { return }
+        let renewedDeadline = now.advanced(by: Self.displayWakeGracePeriod)
+        guard renewedDeadline > currentDeadline else { return }
+        displayWakeGraceDeadline = renewedDeadline
     }
 
     func runDisplayWakeGraceTimer(
@@ -721,8 +723,8 @@ final class HostCoordinator {
         guard let player = flow.authorizedLobbyPlayer(for: playerID, players: host.players) else { return }
         switch action {
         case .selectMark(let mark):
-            guard host.assignMark(mark, to: player.id) else { return }
-            if mark != player.mark { renewDisplayWakeGrace(at: now) }
+            guard mark != player.mark, host.assignMark(mark, to: player.id) else { return }
+            renewDisplayWakeGrace(at: now)
             clearReadiness()
             requestLayoutBroadcast()
         case .setBotFillTarget(let target):
