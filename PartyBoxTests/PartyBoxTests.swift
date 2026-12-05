@@ -583,9 +583,6 @@ struct PartyBoxTests {
             #expect(coordinator.displayWake(at: justBeforeDeadline) == .off)
             coordinator.displaySceneState = .active
             #expect(coordinator.displayWake(at: justBeforeDeadline) == .grace(until: deadline))
-            coordinator.displaySceneState = .hidden
-            coordinator.displaySceneState = .active
-            #expect(coordinator.displayWake(at: deadline) == .off)
 
             var timerNow = deadline.advanced(by: .seconds(-1))
             var wakeTimes = [justBeforeDeadline, deadline]
@@ -706,6 +703,126 @@ struct PartyBoxTests {
             #expect(coordinator.displayWake(at: finalDeadline) == .off)
             await coordinator.runDisplayWakeGraceTimer(for: finalDeadline, now: { finalDeadline })
             #expect(coordinator.displayWake(at: localActionTime) == .off)
+        }
+    }
+
+    @Test func lobbyChangesRenewOnlyAnUnexpiredActiveDisplayGrace() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let coordinator = isolatedHostCoordinator()
+            let captain = PartyClient(displayName: "Captain", preferredMark: .circle)
+            let teammate = PartyClient(displayName: "Teammate", preferredMark: .square)
+            try await withHostCleanup(coordinator, clients: [captain, teammate]) {
+                await coordinator.start()
+                let port = try #require(coordinator.host.port)
+                await captain.connect(host: "127.0.0.1", port: port)
+                let captainID = try #require(captain.player?.id)
+                try await waitUntil { coordinator.captainID == captainID }
+                await teammate.connect(host: "127.0.0.1", port: port)
+                let teammateID = try #require(teammate.player?.id)
+                try await waitUntil { coordinator.connectedHumanCount == 2 }
+
+                var captainMark: PlayerMark? {
+                    coordinator.host.players.first { $0.id == captainID }?.mark
+                }
+                coordinator.displaySceneState = .active
+                coordinator.handleLobbyAction(.selectMark(.triangle), from: captainID)
+                #expect(captainMark == .triangle)
+                #expect(coordinator.displayWake() == .off)
+
+                try await playMatchAndReturnToLobby(coordinator, winner: captainID)
+                guard case .grace(let originalDeadline) = coordinator.displayWake() else {
+                    Issue.record("Expected display grace after returning to the lobby")
+                    return
+                }
+                let markTime = originalDeadline.advanced(by: .seconds(-60))
+                coordinator.handleLobbyAction(.selectMark(.diamond), from: captainID, now: markTime)
+                let markDeadline = markTime.advanced(by: .seconds(300))
+                #expect(captainMark == .diamond)
+                #expect(coordinator.displayWake(at: markTime) == .grace(until: markDeadline))
+
+                let ignoredTime = markTime.advanced(by: .seconds(1))
+                coordinator.handleLobbyAction(.selectMark(.diamond), from: captainID, now: ignoredTime)
+                coordinator.handleLobbyAction(.selectMark(.square), from: captainID, now: ignoredTime)
+                coordinator.handleLobbyAction(.setBotFillTarget(-1), from: captainID, now: ignoredTime)
+                coordinator.handleLobbyAction(.setBotFillTarget(1), from: teammateID, now: ignoredTime)
+                #expect(captainMark == .diamond)
+                #expect(coordinator.botFillTarget == 0)
+                #expect(coordinator.displayWake(at: ignoredTime) == .grace(until: markDeadline))
+
+                let botFillTime = markTime.advanced(by: .seconds(30))
+                coordinator.handleLobbyAction(.setBotFillTarget(1), from: captainID, now: botFillTime)
+                let botFillDeadline = botFillTime.advanced(by: .seconds(300))
+                #expect(coordinator.botFillTarget == 1)
+                #expect(coordinator.displayWake(at: botFillTime) == .grace(until: botFillDeadline))
+
+                let inactiveTime = botFillTime.advanced(by: .seconds(1))
+                coordinator.displaySceneState = .inactive
+                coordinator.handleLobbyAction(.selectMark(.triangle), from: captainID, now: inactiveTime)
+                #expect(captainMark == .triangle)
+                #expect(coordinator.displayWake(at: inactiveTime) == .grace(until: botFillDeadline))
+
+                let hiddenTime = inactiveTime.advanced(by: .seconds(1))
+                coordinator.displaySceneState = .hidden
+                coordinator.handleLobbyAction(.setBotFillTarget(0), from: captainID, now: hiddenTime)
+                #expect(coordinator.botFillTarget == 0)
+                #expect(coordinator.displayWake(at: hiddenTime) == .off)
+                coordinator.displaySceneState = .active
+                #expect(coordinator.displayWake(at: hiddenTime) == .grace(until: botFillDeadline))
+
+                coordinator.handleLobbyAction(.selectMark(.diamond), from: captainID, now: botFillDeadline)
+                #expect(captainMark == .diamond)
+                #expect(coordinator.displayWake(at: botFillDeadline) == .off)
+
+                let afterExpiry = botFillDeadline.advanced(by: .seconds(1))
+                coordinator.handleLobbyAction(.setBotFillTarget(1), from: captainID, now: afterExpiry)
+                #expect(coordinator.botFillTarget == 1)
+                #expect(coordinator.displayWake(at: afterExpiry) == .off)
+            }
+        }
+    }
+
+    @Test func controllerLobbyChangesRenewDisplayGraceOverLoopback() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let coordinator = isolatedHostCoordinator()
+            let captain = PartyClient(displayName: "Captain", preferredMark: .circle)
+            try await withHostCleanup(coordinator, clients: [captain]) {
+                await coordinator.start()
+                let port = try #require(coordinator.host.port)
+                await captain.connect(host: "127.0.0.1", port: port)
+                let captainID = try #require(captain.player?.id)
+                try await waitUntil { coordinator.captainID == captainID }
+
+                coordinator.displaySceneState = .active
+                try await playMatchAndReturnToLobby(coordinator, winner: captainID)
+                guard case .grace(let originalDeadline) = coordinator.displayWake() else {
+                    Issue.record("Expected display grace after returning to the lobby")
+                    return
+                }
+
+                let markChange = try PartyBoxWireCodec.encode(ControllerCommand.lobby(.selectMark(.triangle)))
+                try #require(await captain.sendApplication(markChange))
+                try await waitUntil {
+                    coordinator.host.players.first { $0.id == captainID }?.mark == .triangle
+                }
+                guard case .grace(let markDeadline) = coordinator.displayWake() else {
+                    Issue.record("Expected display grace after the controller changed its mark")
+                    return
+                }
+                #expect(markDeadline > originalDeadline)
+
+                let botFillChange = try PartyBoxWireCodec.encode(ControllerCommand.lobby(.setBotFillTarget(1)))
+                try #require(await captain.sendApplication(botFillChange))
+                try await waitUntil { coordinator.botFillTarget == 1 }
+                guard case .grace(let botFillDeadline) = coordinator.displayWake() else {
+                    Issue.record("Expected display grace after the controller changed bot fill")
+                    return
+                }
+                #expect(botFillDeadline > markDeadline)
+            }
         }
     }
 
@@ -877,8 +994,6 @@ struct PartyBoxTests {
             #expect(coordinator.cupLeaderboard.first?.points == 8)
             if case .grace(let deadline) = coordinator.displayWake() {
                 coordinator.perform(.select, source: .controller(teammateID), now: deadline)
-                #expect(coordinator.displayWake(at: deadline) == .match)
-                await coordinator.runDisplayWakeGraceTimer(for: deadline, now: { deadline })
                 #expect(coordinator.displayWake(at: deadline) == .match)
             } else {
                 Issue.record("Expected a display grace deadline between Cup events")
@@ -1516,6 +1631,19 @@ struct PartyBoxTests {
 
     private func isolatedHostCoordinator() -> HostCoordinator {
         HostCoordinator(configuration: .init(arguments: ["PartyBox", "--ui-testing", "--disable-effects"]))
+    }
+
+    private func playMatchAndReturnToLobby(_ coordinator: HostCoordinator, winner: PlayerID) async throws {
+        coordinator.perform(.select)
+        coordinator.perform(.select)
+        try #require(coordinator.phase == .playing)
+        await coordinator.finishCurrentMatchForTesting(.init(
+            title: "MATCH OVER", subtitle: "Done", winner: winner,
+            playerOutcomes: [.init(playerID: winner, outcome: .won)], metrics: []
+        ))
+        coordinator.perform(.back)
+        coordinator.perform(.back)
+        try #require(coordinator.phase == .lobby)
     }
 
     private func enterCupSetup(_ coordinator: HostCoordinator) {

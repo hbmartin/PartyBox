@@ -450,6 +450,11 @@ final class HostCoordinator {
         return .off
     }
 
+    private func renewDisplayWakeGrace(at now: ContinuousClock.Instant) {
+        guard displaySceneState == .active, case .grace = displayWake(at: now) else { return }
+        displayWakeGraceDeadline = now.advanced(by: Self.displayWakeGracePeriod)
+    }
+
     func runDisplayWakeGraceTimer(
         for deadline: ContinuousClock.Instant,
         now: @MainActor () -> ContinuousClock.Instant = { ContinuousClock().now },
@@ -489,9 +494,7 @@ final class HostCoordinator {
         )
         let now = suppliedNow ?? ContinuousClock().now
         guard let intents = flow.apply(action, source: source, now: now, context: context) else { return }
-        if displaySceneState == .active, case .grace = displayWake(at: now) {
-            displayWakeGraceDeadline = now.advanced(by: Self.displayWakeGracePeriod)
-        }
+        renewDisplayWakeGrace(at: now)
         execute(intents)
     }
 
@@ -688,27 +691,7 @@ final class HostCoordinator {
 
     private func handle(_ command: ControllerCommand, from playerID: PlayerID) async {
         switch command {
-        case .lobby(let action):
-            guard let player = flow.authorizedLobbyPlayer(for: playerID, players: host.players) else { return }
-            switch action {
-            case .selectMark(let mark):
-                if host.assignMark(mark, to: player.id) {
-                    clearReadiness()
-                    requestLayoutBroadcast()
-                }
-            case .setBotFillTarget(let target):
-                guard flow.authorizesBotFillChange(from: player.id,
-                                                   configuredBotCount: configuration.botCount) else { return }
-                let clamped = min(
-                    max(target, 0),
-                    PartyBoxRuntimeLimits.maximumLobbyBots
-                )
-                guard clamped != botFillTarget else { return }
-                botFillTarget = clamped
-                clearReadiness()
-                requestLayoutBroadcast()
-                requestBotReconciliation()
-            }
+        case .lobby(let action): handleLobbyAction(action, from: playerID)
         case .menu(let action): perform(action, source: .controller(playerID))
         case .game(let envelope):
             guard flow.authorizesGameAction(
@@ -727,6 +710,31 @@ final class HostCoordinator {
                 guard storeVoteIfChanged(modifierID, from: playerID) else { return }
                 requestLayoutBroadcast()
             }
+        }
+    }
+
+    func handleLobbyAction(
+        _ action: LobbyAction,
+        from playerID: PlayerID,
+        now: ContinuousClock.Instant = ContinuousClock().now
+    ) {
+        guard let player = flow.authorizedLobbyPlayer(for: playerID, players: host.players) else { return }
+        switch action {
+        case .selectMark(let mark):
+            guard host.assignMark(mark, to: player.id) else { return }
+            if mark != player.mark { renewDisplayWakeGrace(at: now) }
+            clearReadiness()
+            requestLayoutBroadcast()
+        case .setBotFillTarget(let target):
+            guard flow.authorizesBotFillChange(from: player.id,
+                                               configuredBotCount: configuration.botCount) else { return }
+            let clamped = min(max(target, 0), PartyBoxRuntimeLimits.maximumLobbyBots)
+            guard clamped != botFillTarget else { return }
+            botFillTarget = clamped
+            renewDisplayWakeGrace(at: now)
+            clearReadiness()
+            requestLayoutBroadcast()
+            requestBotReconciliation()
         }
     }
 
