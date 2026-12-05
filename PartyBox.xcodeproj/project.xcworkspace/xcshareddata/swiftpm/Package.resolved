@@ -1,5 +1,5 @@
 {
-  "originHash" : "d3e65f081ff54343c7b879346297e5f26916b41f90f2378fc6937df68b49fa35",
+  "originHash" : "dafe4a1483c883c38761b1d786b0eaf5d1beeffeb0ac466b7ec54491275eb594",
   "pins" : [
     {
       "identity" : "combine-schedulers",
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/getsentry/sentry-apple-binaries.git",
       "state" : {
-        "revision" : "8851964e4f4dbabb6b986c5f4c9b8f8996ed2842",
-        "version" : "9.35.0"
+        "revision" : "2196033a01f13a68c4fd9e74c0123422d862b4cf",
+        "version" : "9.36.1"
       }
     },
     {

@@ -207,13 +207,14 @@ final class HostFlow {
         return intents
     }
 
+    /// Returns nil for rejected input. Accepted actions can have an empty list of intents.
     func apply(
         _ action: MenuAction,
         source: HostInputSource,
         now suppliedNow: ContinuousClock.Instant?,
         context: Context
-    ) -> [Intent] {
-        guard accepts(action, from: source, now: suppliedNow, context: context) else { return [] }
+    ) -> [Intent]? {
+        guard accepts(action, from: source, now: suppliedNow, context: context) else { return nil }
         switch phase {
         case .lobby:
             if action == .select, context.canStart { return transition(to: .gameMenu) }
