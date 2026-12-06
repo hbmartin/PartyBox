@@ -346,7 +346,8 @@ struct PartyBoxTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1))) func applicationTerminationWaitsForFinalCupSave() async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: CupSaveCheckpoint.allCases)
+    func applicationTerminationWaitsForFinalCupSave(checkpoint: CupSaveCheckpoint) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         let matchArchive = directory.appendingPathComponent("history.json")
         let cupArchive = directory.appendingPathComponent("cups-v1.json")
@@ -364,15 +365,19 @@ struct PartyBoxTests {
             try #require(coordinator.phase == .playing)
             let players = coordinator.host.players
             let winner = try #require(players.first?.id)
-            coordinator.setFinishMatchCheckpointForTesting { await pendingSave.wait() }
+            switch checkpoint {
+            case .finalMatch: coordinator.setFinishMatchCheckpointForTesting { await pendingSave.wait() }
+            case .cup: coordinator.setFinishCupCheckpointForTesting { await pendingSave.wait() }
+            }
             coordinator.handleGameEventsForTesting([.completed(gameOutcome(for: players, winner: winner))])
             try await waitUntil { pendingSave.isWaiting }
 
             let appendOperation = try #require(coordinator.historyOperationIDForTesting)
             let savedMatches = await JSONRecordStore<MatchRecord>(fileURL: matchArchive).all()
             try #require(savedMatches.count == 1)
+            // The Cup checkpoint runs after its write, so quitting must still wait for the rest of the operation.
             let cupsBeforeQuit = await JSONRecordStore<CupRecord>(fileURL: cupArchive).all()
-            try #require(cupsBeforeQuit.isEmpty)
+            try #require(cupsBeforeQuit.count == (checkpoint == .cup ? 1 : 0))
 
             let termination = ApplicationTerminationGate()
             var replyCount = 0
@@ -398,6 +403,18 @@ struct PartyBoxTests {
             #expect(cupExistedAtReply)
             let savedCups = await JSONRecordStore<CupRecord>(fileURL: cupArchive).all()
             #expect(savedCups.map(\.matchRecordIDs) == [savedMatches.map(\.id)])
+            // The stopped session keeps the saved Cup but must not install or announce it.
+            #expect(coordinator.cupRecords.isEmpty)
+            if case .cupComplete = coordinator.phase {
+                Issue.record("A Cup saved during termination must not publish its completion")
+            }
+            // Using the gate here keeps it alive for its weakly captured tasks, and shows that it replied once.
+            #expect(termination.begin(
+                timeout: .seconds(1),
+                shutdown: {},
+                reply: { replyCount += 100 }
+            ) == .alreadyFinished)
+            #expect(replyCount == 1)
         }
     }
 
