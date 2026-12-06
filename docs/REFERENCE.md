@@ -32,9 +32,11 @@ matches it participates in from the start.
 Party Cup points and the final Cup result follow the controller listed in the Cup standings. The
 controller can leave and rejoin between events and keep the points it already earned. On a new
 connection, including a fresh admission, the host can replay results from the eight most recent
-Cups completed during the current host session. Leaving the Cup results screen keeps those results
-eligible for replay. Clearing TV history removes the corresponding results from future sends that
-are still queued, whether they were queued live or for replay.
+Cups completed during the current host session. Results remain eligible after leaving the Cup results
+screen or after automatic host recovery. An explicit stop ends the session's replay window. The host
+may resend results the phone already saved, and the phone deduplicates them by record ID. Clearing TV
+history removes the corresponding results from future sends that are still queued, whether they were
+queued live or for replay.
 
 ### Host controls
 
