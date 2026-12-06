@@ -163,6 +163,8 @@ final class HostCoordinator {
     @ObservationIgnored private var currentParticipants: [GameParticipant] = []
     @ObservationIgnored private var currentMatchAdmissions: [ControllerID: UUID] = [:]
     @ObservationIgnored private var currentMatchID: UUID?
+    // Set once a match starts finishing, so a second finisher can't score it again while it saves.
+    @ObservationIgnored private var finishingMatchID: UUID?
     @ObservationIgnored private var pendingGameEventBatches: [[GameEvent]] = []
     @ObservationIgnored private var gameEventOperation: (id: UUID, task: Task<Void, Never>)?
     private final class ControllerDelivery {
@@ -956,7 +958,9 @@ final class HostCoordinator {
         cupRecordID: UUID? = nil
     ) async {
         guard isCurrentMatch(matchID, lifecycleGeneration: lifecycleGeneration),
+              finishingMatchID != matchID,
               games.indices.contains(menuSelection) else { return }
+        finishingMatchID = matchID
         let game = games[menuSelection]
         let participants = currentParticipants
         pendingModifier = currentMatchIsCup ? nil : resolveVote(in: game)
@@ -1079,10 +1083,17 @@ final class HostCoordinator {
         lifecycleGeneration: UUID
     ) {
         let deliverLive = isCurrentLifecycle(lifecycleGeneration)
-        if result.wasInserted { registerCupReplay(record, deliverLive: deliverLive) }
+        let shownRecord: CupRecord
+        if result.wasInserted {
+            registerCupReplay(record, deliverLive: deliverLive)
+            shownRecord = record
+        } else {
+            // A duplicate ID keeps the Cup already in history. Still leave .playing if it isn't loaded.
+            shownRecord = cupRecords.first { $0.id == record.id } ?? record
+        }
         guard deliverLive else { return }
-        phase = .cupComplete(record)
-        let champions = record.champions
+        phase = .cupComplete(shownRecord)
+        let champions = shownRecord.champions
         if champions.count > 1 {
             statusMessage = "\(champions.count) players share the Party Cup title"
         } else {
@@ -1574,6 +1585,7 @@ final class HostCoordinator {
         currentSession = nil
         currentScene = nil
         currentMatchID = nil
+        finishingMatchID = nil
         statusMessage = "Starting local party…"
         currentParticipants = []
         currentMatchAdmissions.removeAll()
