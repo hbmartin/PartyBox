@@ -727,6 +727,71 @@ struct PartyBox_ControllerTests {
         }
     }
 
+    @Test func controllerKeepsClearedMatchesAndCupsOutOfHistoryAfterRelaunch() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            let historyURL = directory.appendingPathComponent("history.json")
+            let suiteName = "PartyBoxControllerTests.\(UUID().uuidString)"
+            let defaults = try #require(UserDefaults(suiteName: suiteName))
+            defer {
+                defaults.removePersistentDomain(forName: suiteName)
+                try? FileManager.default.removeItem(at: directory)
+            }
+            let controllerID = ControllerID()
+            let configuration = ControllerLaunchConfiguration(arguments: [
+                "PartyBox Controller", "--disable-effects", "--controller-id", controllerID.rawValue.uuidString,
+            ])
+            func match(endedAt seconds: TimeInterval) -> PersonalMatchRecord {
+                PersonalMatchRecord(record: MatchRecord(
+                    gameID: "pong", gameTitle: "Pong", endedAt: Date(timeIntervalSince1970: seconds),
+                    durationSeconds: 5, modifierTitle: nil, participants: [
+                        .init(controllerID: controllerID, displayName: "Ada", colorHex: "#32E6FF", outcome: .won),
+                    ], metrics: []
+                ), controllerID: controllerID)
+            }
+            func cup(endedAt seconds: TimeInterval) throws -> PersonalCupRecord {
+                let record = CupRecord(
+                    endedAt: Date(timeIntervalSince1970: seconds), gameIDs: ["pong"], matchRecordIDs: [],
+                    standings: [
+                        .init(controllerID: controllerID, displayName: "Ada", colorHex: "#32E6FF", kind: .human,
+                              rank: 1, points: 3, eventWins: 1),
+                    ]
+                )
+                return try #require(PersonalCupRecord(record: record, controllerID: controllerID))
+            }
+            let clearedMatch = match(endedAt: 20)
+            let clearedCup = try cup(endedAt: 21)
+            let missedMatch = match(endedAt: 10)
+            let missedCup = try cup(endedAt: 11)
+            let replay = try [HostPresentation.matchCompleted(clearedMatch), .cupCompleted(clearedCup)]
+                .map { try PartyBoxWireCodec.encode($0) }
+            let missed = try [HostPresentation.matchCompleted(missedMatch), .cupCompleted(missedCup)]
+                .map { try PartyBoxWireCodec.encode($0) }
+            let writer = ControllerCoordinator(defaults: defaults, configuration: configuration, historyFileURL: historyURL)
+            await writer.appendPersonalHistoryForTesting(clearedMatch)
+            await writer.appendPersonalCupHistoryForTesting(clearedCup)
+            #expect(writer.personalHistory == [clearedMatch])
+            #expect(writer.personalCupHistory == [clearedCup])
+            await writer.clearPersonalHistory()
+            #expect(writer.personalHistory.isEmpty)
+            #expect(writer.personalCupHistory.isEmpty)
+            #expect(writer.historyPersistenceError == nil)
+
+            let reader = ControllerCoordinator(defaults: defaults, configuration: configuration, historyFileURL: historyURL)
+            await reader.start()
+            for payload in replay { await reader.handleForTesting(.application(payload)) }
+            #expect(reader.personalHistory.isEmpty)
+            #expect(reader.personalCupHistory.isEmpty)
+            for payload in missed { await reader.handleForTesting(.application(payload)) }
+            #expect(reader.personalHistory == [missedMatch])
+            #expect(reader.personalCupHistory == [missedCup])
+            #expect(reader.historyPersistenceError == nil)
+            await reader.stop()
+        }
+    }
+
     @Test func controllerDiagnosticsExportPropagatesFailure() async throws {
         try await withDependencies {
             $0.continuousClock = ContinuousClock()
