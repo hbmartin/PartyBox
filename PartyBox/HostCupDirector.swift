@@ -124,9 +124,9 @@ final class HostCupDirector {
         }
     }
 
-    func makeRecord(livePlayers: [ControllerID: PlayerInfo]) -> CupRecord {
+    func makeRecord(id: UUID = UUID(), livePlayers: [ControllerID: PlayerInfo]) -> CupRecord {
         CupRecord(
-            endedAt: Date(), gameIDs: selectedCupGameIDs,
+            id: id, endedAt: Date(), gameIDs: selectedCupGameIDs,
             matchRecordIDs: cupMatchRecordIDs, standings: standings(livePlayers: livePlayers)
         )
     }
