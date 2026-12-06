@@ -29,8 +29,12 @@ the match. Reconnecting within the host's grace period keeps that admission. Lea
 letting the grace period expire ends it. After rejoining, the controller can receive results for
 matches it participates in from the start.
 
-Party Cup points and the final Cup result follow the same controller's Cup entry across admissions.
-The controller can leave and rejoin between events and keep the points it already earned.
+Party Cup points and the final Cup result follow the controller listed in the Cup standings. The
+controller can leave and rejoin between events and keep the points it already earned. On a new
+connection, including a fresh admission, the host can replay results from the eight most recent
+Cups completed during the current host session. Leaving the Cup results screen keeps those results
+eligible for replay. Clearing TV history removes the corresponding results from future sends that
+are still queued, whether they were queued live or for replay.
 
 ### Host controls
 

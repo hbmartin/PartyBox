@@ -192,11 +192,18 @@ final class HostCoordinator {
         var records: [MatchRecord] = []
     }
 
+    private struct CupReplay {
+        let record: CupRecord
+        var queuedConnectionIDs: [ControllerID: UUID] = [:]
+    }
+
     private static let maximumReplayMatches = 8
+    private static let maximumReplayCups = 8
     private static let maximumPendingCues = 8
     private static let cueLifetime: Duration = .milliseconds(250)
     @ObservationIgnored private var controllerDeliveries: [ControllerID: ControllerDelivery] = [:]
     @ObservationIgnored private var matchReplays: [ControllerID: MatchReplay] = [:]
+    @ObservationIgnored private var cupReplays: [CupReplay] = []
     @ObservationIgnored private let presentationNow: @MainActor () -> ContinuousClock.Instant
     @ObservationIgnored private var eliminatedControllers: Set<ControllerID> = []
     @ObservationIgnored private var votes: [PlayerID: String] = [:]
@@ -690,11 +697,6 @@ final class HostCoordinator {
             statusMessage = "\(player.displayName) reconnected"
             requestLayoutBroadcast()
             delivery(for: player.id)?.roster = host.players
-            if case .cupComplete(let record) = phase,
-               let controllerID = host.controllerID(for: player.id),
-               let personalRecord = PersonalCupRecord(record: record, controllerID: controllerID) {
-                delivery(for: player.id)?.replayResults.append(.cupCompleted(personalRecord))
-            }
         case .playerDisconnected(let player):
             if player.kind == .human, captainID == player.id { promoteCaptain() }
             statusMessage = "Waiting 15 seconds for \(player.displayName)…"
@@ -1038,11 +1040,17 @@ final class HostCoordinator {
 #endif
         guard isCurrentLifecycle(lifecycleGeneration) else { return false }
         records.applyCupAppend(record, result: result)
-        for participant in cupParticipants {
-            guard let live = livePlayer(for: participant), live.isConnected else { continue }
-            guard let personalRecord = PersonalCupRecord(record: record, controllerID: participant.controllerID) else { continue }
-            delivery(for: live.id)?.results.append(.cupCompleted(personalRecord))
+        if cupReplays.count == Self.maximumReplayCups { cupReplays.removeFirst() }
+        var replay = CupReplay(record: record)
+        for player in host.players where player.isConnected {
+            guard let controllerID = host.controllerID(for: player.id),
+                  let personalRecord = PersonalCupRecord(record: record, controllerID: controllerID),
+                  let delivery = delivery(for: player.id) else { continue }
+            delivery.results.append(.cupCompleted(personalRecord))
+            replay.queuedConnectionIDs[controllerID] = delivery.connectionID
         }
+        // Publish the replay after recording live deliveries so a new worker can queue only earlier Cups.
+        cupReplays.append(replay)
         phase = .cupComplete(record)
         let champions = record.champions
         if champions.count > 1 {
@@ -1382,20 +1390,28 @@ final class HostCoordinator {
            replay.queuedConnectionID != connectionID {
             let retainedIDs = Set(records.historyRecords.map(\.id))
             replay.records.removeAll { !retainedIDs.contains($0.id) }
-            if !replay.records.isEmpty {
-                delivery.roster = host.players
-                delivery.needsLayout = true
-                delivery.replayResults = replay.records.map { matchPresentation($0, for: controllerID) }
-            }
+            delivery.replayResults = replay.records.map { matchPresentation($0, for: controllerID) }
             replay.queuedConnectionID = connectionID
             matchReplays[controllerID] = replay
+        }
+        for index in cupReplays.indices {
+            let record = cupReplays[index].record
+            guard cupReplays[index].queuedConnectionIDs[controllerID] != connectionID,
+                  let personalRecord = PersonalCupRecord(record: record, controllerID: controllerID),
+                  records.cupRecords.contains(where: { $0.id == record.id }) else { continue }
+            delivery.replayResults.append(.cupCompleted(personalRecord))
+            cupReplays[index].queuedConnectionIDs[controllerID] = connectionID
+        }
+        if !delivery.replayResults.isEmpty {
+            delivery.roster = host.players
+            delivery.needsLayout = true
         }
         controllerDeliveries[controllerID] = delivery
         return delivery
     }
 
     private func nextPresentation(for delivery: ControllerDelivery) -> HostPresentation? {
-        if !delivery.results.isEmpty { return delivery.results.removeFirst() }
+        if let result = nextRetainedResult(in: &delivery.results) { return result }
         if let roster = delivery.roster, !delivery.needsLayout || !delivery.lastStateWasRoster {
             delivery.roster = nil
             delivery.lastStateWasRoster = true
@@ -1411,15 +1427,19 @@ final class HostCoordinator {
             let cue = delivery.cues.removeFirst()
             if now < cue.expiresAt { return cue.presentation }
         }
-        while !delivery.replayResults.isEmpty {
-            let replay = delivery.replayResults.removeFirst()
-            switch replay {
+        return nextRetainedResult(in: &delivery.replayResults)
+    }
+
+    private func nextRetainedResult(in queue: inout [HostPresentation]) -> HostPresentation? {
+        while !queue.isEmpty {
+            let presentation = queue.removeFirst()
+            switch presentation {
             case .matchCompleted(let record), .matchDrawn(let record):
-                if records.historyRecords.contains(where: { $0.id == record.id }) { return replay }
+                if records.historyRecords.contains(where: { $0.id == record.id }) { return presentation }
             case .cupCompleted(let record):
-                if records.cupRecords.contains(where: { $0.id == record.id }) { return replay }
+                if records.cupRecords.contains(where: { $0.id == record.id }) { return presentation }
             default:
-                break
+                return presentation
             }
         }
         return nil
@@ -1498,6 +1518,7 @@ final class HostCoordinator {
         for delivery in controllerDeliveries.values { delivery.task.cancel() }
         controllerDeliveries.removeAll()
         matchReplays.removeAll()
+        cupReplays.removeAll()
         turnOrder = TurnOrder()
         currentSession = nil
         currentScene = nil
