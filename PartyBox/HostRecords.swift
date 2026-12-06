@@ -125,6 +125,10 @@ final class HostRecords {
                     "This match is available for this session but could not be saved: \($0)"
                 }
             }
+            if let description = result.persistenceErrorDescription {
+                // The UI message is lost if the app quits next, so keep a log of the failure too.
+                logger.error("Could not save match \(record.id, privacy: .public): \(description, privacy: .public)")
+            }
             if let afterSaving { await afterSaving() }
             if shouldPublish() {
                 if result.wasInserted, matchRecordIDs.insert(record.id).inserted {
@@ -165,6 +169,9 @@ final class HostRecords {
             cupHistoryPersistenceError = result.persistenceErrorDescription.map {
                 "This Party Cup is available now but could not be saved: \($0)"
             }
+        }
+        if let description = result.persistenceErrorDescription {
+            logger.error("Could not save Party Cup \(record.id, privacy: .public): \(description, privacy: .public)")
         }
         if let afterSaving { await afterSaving() }
         guard shouldPublish() else { return }
