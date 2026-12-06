@@ -44,8 +44,19 @@ final class HostRecords {
     @ObservationIgnored private let cupHistoryStore: JSONRecordStore<CupRecord>
     @ObservationIgnored private var matchRecordIDs: Set<UUID> = []
     @ObservationIgnored private var cupRecordIDs: Set<UUID> = []
+    @ObservationIgnored private var historyOperation: (id: UUID, task: Task<Void, Never>)?
     @ObservationIgnored private let diagnosticsExporter: DiagnosticsExporter
     @ObservationIgnored private let logger = Logger(subsystem: "PartyBox", category: "HostRecords")
+#if DEBUG
+    @ObservationIgnored var beforeInstallingHistoryForTesting: (@MainActor () async -> Void)?
+    @ObservationIgnored var afterSavingMatchForTesting: (@MainActor () async -> Void)?
+    @ObservationIgnored var afterSavingCupForTesting: (@MainActor () async -> Void)?
+    var historyOperationIDForTesting: UUID? { historyOperation?.id }
+
+    func installCupFixture(_ record: CupRecord) {
+        applyCupAppend(record, result: .inserted)
+    }
+#endif
 
     init(configuration: HostLaunchConfiguration, historyFileURL: URL?, diagnosticsExporter: DiagnosticsExporter?) {
         if let diagnosticsExporter {
@@ -66,18 +77,21 @@ final class HostRecords {
         cupHistoryStore = JSONRecordStore(fileURL: configuration.isUITesting ? nil : cupURL)
     }
 
-    func load() async -> ([MatchRecord], [CupRecord]) {
-        async let matchLoad = historyStore.all()
-        async let cupLoad = cupHistoryStore.all()
-        let (matches, cups) = await (matchLoad, cupLoad)
-        return (matches.sorted { $0.endedAt > $1.endedAt }, cups.sorted { $0.endedAt > $1.endedAt })
-    }
-
-    func installLoaded(matches: [MatchRecord], cups: [CupRecord]) {
-        matchRecordIDs = Set(matches.map(\.id))
-        cupRecordIDs = Set(cups.map(\.id))
-        historyRecords = matches
-        cupRecords = cups
+    func load(shouldInstall: @escaping @MainActor () -> Bool = { true }) async {
+        await updateHistory { [self] in
+            guard shouldInstall() else { return }
+            async let matchLoad = historyStore.all()
+            async let cupLoad = cupHistoryStore.all()
+            let (matches, cups) = await (matchLoad, cupLoad)
+#if DEBUG
+            if let checkpoint = beforeInstallingHistoryForTesting { await checkpoint() }
+#endif
+            guard shouldInstall() else { return }
+            matchRecordIDs = Set(matches.map(\.id))
+            cupRecordIDs = Set(cups.map(\.id))
+            historyRecords = matches.sorted { $0.endedAt > $1.endedAt }
+            cupRecords = cups.sorted { $0.endedAt > $1.endedAt }
+        }
     }
 
     func containsMatch(id: UUID) -> Bool {
@@ -88,15 +102,37 @@ final class HostRecords {
         cupRecordIDs.contains(id)
     }
 
-    func appendMatch(_ record: MatchRecord) async -> JSONRecordAppendResult {
-        await historyStore.append(record)
+    func appendMatch(
+        _ record: MatchRecord,
+        shouldPublish: @escaping @MainActor () -> Bool = { true }
+    ) async {
+        await updateHistory { [self] in
+            let result = await historyStore.append(record)
+#if DEBUG
+            if let checkpoint = afterSavingMatchForTesting { await checkpoint() }
+#endif
+            guard shouldPublish() else { return }
+            applyMatchAppend(record, result: result)
+        }
     }
 
-    func appendCup(_ record: CupRecord) async -> JSONRecordAppendResult {
-        await cupHistoryStore.append(record)
+    func appendCup(
+        _ record: CupRecord,
+        shouldPublish: @escaping @MainActor () -> Bool = { true },
+        didPublish: @escaping @MainActor () -> Void = {}
+    ) async {
+        await updateHistory { [self] in
+            let result = await cupHistoryStore.append(record)
+#if DEBUG
+            if let checkpoint = afterSavingCupForTesting { await checkpoint() }
+#endif
+            guard result.wasInserted, shouldPublish() else { return }
+            applyCupAppend(record, result: result)
+            didPublish()
+        }
     }
 
-    func applyMatchAppend(_ record: MatchRecord, result: JSONRecordAppendResult) {
+    private func applyMatchAppend(_ record: MatchRecord, result: JSONRecordAppendResult) {
         guard result.wasInserted else { return }
         if matchRecordIDs.insert(record.id).inserted {
             historyRecords.insert(record, at: 0)
@@ -108,7 +144,7 @@ final class HostRecords {
         }
     }
 
-    func applyCupAppend(_ record: CupRecord, result: JSONRecordAppendResult) {
+    private func applyCupAppend(_ record: CupRecord, result: JSONRecordAppendResult) {
         guard result.wasInserted else { return }
         if cupRecordIDs.insert(record.id).inserted {
             cupRecords.insert(record, at: 0)
@@ -121,6 +157,10 @@ final class HostRecords {
     }
 
     func clear() async {
+        await updateHistory { [self] in await clearSavedHistory() }
+    }
+
+    private func clearSavedHistory() async {
         do {
             try await historyStore.clear()
             matchRecordIDs.removeAll()
@@ -139,6 +179,19 @@ final class HostRecords {
             cupHistoryPersistenceError = "Party Cup history could not be cleared: \(error.localizedDescription)"
         }
         confirmsHistoryClear = false
+    }
+
+    private func updateHistory(_ update: @escaping @MainActor () async -> Void) async {
+        // Order each store operation together with its visible update.
+        let previous = historyOperation?.task
+        let id = UUID()
+        let task = Task { @MainActor in
+            await previous?.value
+            await update()
+        }
+        historyOperation = (id, task)
+        await task.value
+        if historyOperation?.id == id { historyOperation = nil }
     }
 
     func export(_ report: DiagnosticsReport) async throws -> DiagnosticsExport {
