@@ -727,6 +727,37 @@ struct PartyBox_ControllerTests {
         }
     }
 
+    @Test func replayedCupHistoryIsChronologicalAndDeduplicated() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let suiteName = "PartyBoxControllerTests.\(UUID().uuidString)"
+            let defaults = try #require(UserDefaults(suiteName: suiteName))
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let coordinator = ControllerCoordinator(
+                defaults: defaults,
+                configuration: .init(arguments: ["PartyBox Controller", "--ui-testing", "--disable-effects"])
+            )
+            let controllerID = coordinator.client.controllerID
+            func cup(endedAt seconds: TimeInterval) throws -> PersonalCupRecord {
+                let record = CupRecord(
+                    endedAt: Date(timeIntervalSince1970: seconds), gameIDs: ["pong"], matchRecordIDs: [],
+                    standings: [
+                        .init(controllerID: controllerID, displayName: "Ada", colorHex: "#32E6FF", kind: .human,
+                              rank: 1, points: 8, eventWins: 1),
+                    ]
+                )
+                return try #require(PersonalCupRecord(record: record, controllerID: controllerID))
+            }
+            let newer = try cup(endedAt: 20)
+            let older = try cup(endedAt: 10)
+            for record in [newer, older, older] {
+                await coordinator.appendPersonalCupHistoryForTesting(record)
+            }
+            #expect(coordinator.personalCupHistory == [newer, older])
+        }
+    }
+
     @Test func controllerKeepsClearedMatchesAndCupsOutOfHistoryAfterRelaunch() async throws {
         try await withDependencies {
             $0.continuousClock = ContinuousClock()
