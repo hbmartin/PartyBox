@@ -194,6 +194,7 @@ final class HostCoordinator {
 
     private struct CupReplay {
         let record: CupRecord
+        // A write cannot confirm that the controller saved the result, so replay on each eligible connection.
         var queuedConnectionIDs: [ControllerID: UUID] = [:]
     }
 
@@ -317,6 +318,7 @@ final class HostCoordinator {
 
     private func start(preservingHostInstanceID: UUID?) async {
         guard !isStarted else { return }
+        if preservingHostInstanceID == nil { cupReplays.removeAll() }
         let generation = UUID()
         lifecycleGeneration = generation
         isStarted = true
@@ -479,6 +481,7 @@ final class HostCoordinator {
     func stop() async {
         isStarted = false
         lifecycleGeneration = UUID()
+        cupReplays.removeAll()
         hostEventsTask?.cancel()
         hostEventsTask = nil
         let botsToStop = prepareRuntimeForShutdown()
@@ -1388,8 +1391,7 @@ final class HostCoordinator {
         if var replay = matchReplays[controllerID],
            replay.admissionID == host.admissionID(for: controllerID),
            replay.queuedConnectionID != connectionID {
-            let retainedIDs = Set(records.historyRecords.map(\.id))
-            replay.records.removeAll { !retainedIDs.contains($0.id) }
+            replay.records.removeAll { !records.containsMatch(id: $0.id) }
             delivery.replayResults = replay.records.map { matchPresentation($0, for: controllerID) }
             replay.queuedConnectionID = connectionID
             matchReplays[controllerID] = replay
@@ -1397,8 +1399,8 @@ final class HostCoordinator {
         for index in cupReplays.indices {
             let record = cupReplays[index].record
             guard cupReplays[index].queuedConnectionIDs[controllerID] != connectionID,
-                  let personalRecord = PersonalCupRecord(record: record, controllerID: controllerID),
-                  records.cupRecords.contains(where: { $0.id == record.id }) else { continue }
+                  records.containsCup(id: record.id),
+                  let personalRecord = PersonalCupRecord(record: record, controllerID: controllerID) else { continue }
             delivery.replayResults.append(.cupCompleted(personalRecord))
             cupReplays[index].queuedConnectionIDs[controllerID] = connectionID
         }
@@ -1435,9 +1437,9 @@ final class HostCoordinator {
             let presentation = queue.removeFirst()
             switch presentation {
             case .matchCompleted(let record), .matchDrawn(let record):
-                if records.historyRecords.contains(where: { $0.id == record.id }) { return presentation }
+                if records.containsMatch(id: record.id) { return presentation }
             case .cupCompleted(let record):
-                if records.cupRecords.contains(where: { $0.id == record.id }) { return presentation }
+                if records.containsCup(id: record.id) { return presentation }
             default:
                 return presentation
             }
@@ -1518,7 +1520,6 @@ final class HostCoordinator {
         for delivery in controllerDeliveries.values { delivery.task.cancel() }
         controllerDeliveries.removeAll()
         matchReplays.removeAll()
-        cupReplays.removeAll()
         turnOrder = TurnOrder()
         currentSession = nil
         currentScene = nil

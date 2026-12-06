@@ -42,6 +42,8 @@ final class HostRecords {
 
     @ObservationIgnored private let historyStore: JSONRecordStore<MatchRecord>
     @ObservationIgnored private let cupHistoryStore: JSONRecordStore<CupRecord>
+    @ObservationIgnored private var matchRecordIDs: Set<UUID> = []
+    @ObservationIgnored private var cupRecordIDs: Set<UUID> = []
     @ObservationIgnored private let diagnosticsExporter: DiagnosticsExporter
     @ObservationIgnored private let logger = Logger(subsystem: "PartyBox", category: "HostRecords")
 
@@ -72,8 +74,18 @@ final class HostRecords {
     }
 
     func installLoaded(matches: [MatchRecord], cups: [CupRecord]) {
+        matchRecordIDs = Set(matches.map(\.id))
+        cupRecordIDs = Set(cups.map(\.id))
         historyRecords = matches
         cupRecords = cups
+    }
+
+    func containsMatch(id: UUID) -> Bool {
+        matchRecordIDs.contains(id)
+    }
+
+    func containsCup(id: UUID) -> Bool {
+        cupRecordIDs.contains(id)
     }
 
     func appendMatch(_ record: MatchRecord) async -> JSONRecordAppendResult {
@@ -86,7 +98,7 @@ final class HostRecords {
 
     func applyMatchAppend(_ record: MatchRecord, result: JSONRecordAppendResult) {
         guard result.wasInserted else { return }
-        if !historyRecords.contains(where: { $0.id == record.id }) {
+        if matchRecordIDs.insert(record.id).inserted {
             historyRecords.insert(record, at: 0)
         }
         if let error = result.persistenceErrorDescription {
@@ -98,7 +110,7 @@ final class HostRecords {
 
     func applyCupAppend(_ record: CupRecord, result: JSONRecordAppendResult) {
         guard result.wasInserted else { return }
-        if !cupRecords.contains(where: { $0.id == record.id }) {
+        if cupRecordIDs.insert(record.id).inserted {
             cupRecords.insert(record, at: 0)
         }
         if let error = result.persistenceErrorDescription {
@@ -111,6 +123,7 @@ final class HostRecords {
     func clear() async {
         do {
             try await historyStore.clear()
+            matchRecordIDs.removeAll()
             historyRecords = []
             historySelection = 0
             matchHistoryPersistenceError = nil
@@ -119,6 +132,7 @@ final class HostRecords {
         }
         do {
             try await cupHistoryStore.clear()
+            cupRecordIDs.removeAll()
             cupRecords = []
             cupHistoryPersistenceError = nil
         } catch {
