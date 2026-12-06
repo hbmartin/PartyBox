@@ -35,6 +35,7 @@ public final class PartyHost {
     }
 
     private struct PlayerSession {
+        let admissionID = UUID()
         let controllerID: ControllerID
         let playerID: PlayerID
         var displayName: String
@@ -207,6 +208,12 @@ public final class PartyHost {
 
     public func controllerID(for playerID: PlayerID) -> ControllerID? {
         sessions.values.first { $0.playerID == playerID && $0.isAdmitted }?.controllerID
+    }
+
+    /// Identifies an admission across connection changes until the controller leaves or expires.
+    public func admissionID(for controllerID: ControllerID) -> UUID? {
+        guard let session = sessions[controllerID], session.isAdmitted else { return nil }
+        return session.admissionID
     }
 
     /// Marks a controller identity as a trusted in-process bot before it connects.
