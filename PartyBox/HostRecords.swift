@@ -203,6 +203,11 @@ final class HostRecords {
         confirmsHistoryClear = false
     }
 
+    func waitForPendingUpdates() async {
+        // Joining the queue waits for each operation already accepted by the store.
+        await updateHistory {}
+    }
+
     private func updateHistory(_ update: @escaping @MainActor () async -> Void) async {
         // Order each store operation together with its visible update.
         let previous = historyOperation?.task

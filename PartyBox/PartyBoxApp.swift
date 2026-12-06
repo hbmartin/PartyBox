@@ -39,7 +39,7 @@ final class PartyBoxApplicationLifecycle {
         startupTask = nil
         activeStartup?.cancel()
         await activeStartup?.value
-        await coordinator.stop()
+        await coordinator.stopForApplicationTermination()
     }
 }
 

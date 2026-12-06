@@ -498,6 +498,11 @@ final class HostCoordinator {
         await stopBotsConcurrently(botsToStop)
     }
 
+    func stopForApplicationTermination() async {
+        await stop()
+        await records.waitForPendingUpdates()
+    }
+
     func displayWake(at now: ContinuousClock.Instant = ContinuousClock().now) -> DisplayWake {
         guard displaySceneState != .hidden else { return .off }
         if phase == .playing { return .match }
