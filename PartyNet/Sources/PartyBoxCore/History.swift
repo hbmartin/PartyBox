@@ -335,10 +335,12 @@ public enum JSONRecordAppendResult: Equatable, Sendable {
 public actor JSONRecordStore<Record: Codable & Identifiable & Sendable> where Record.ID == UUID {
     private struct Archive: Codable {
         let version: Int
-        var records: [Record]
+        let records: [Record]
+        let clearedRecordIDs: Set<UUID>?
     }
     private let fileURL: URL?
     private var records: [Record]
+    private var clearedRecordIDs: Set<UUID> = []
 
     public init(fileURL: URL? = nil) {
         self.fileURL = fileURL
@@ -354,6 +356,7 @@ public actor JSONRecordStore<Record: Codable & Identifiable & Sendable> where Re
         decoder.dateDecodingStrategy = .millisecondsSince1970
         if let archive = try? decoder.decode(Archive.self, from: data), archive.version == 1 {
             records = archive.records
+            clearedRecordIDs = archive.clearedRecordIDs ?? []
         } else {
             records = []
             let suffix = Int(Date().timeIntervalSince1970)
@@ -366,26 +369,32 @@ public actor JSONRecordStore<Record: Codable & Identifiable & Sendable> where Re
     public func all() -> [Record] { records }
 
     public func append(_ record: Record) -> JSONRecordAppendResult {
-        guard !records.contains(where: { $0.id == record.id }) else { return .duplicate }
+        guard !clearedRecordIDs.contains(record.id),
+              !records.contains(where: { $0.id == record.id }) else { return .duplicate }
         records.append(record)
         do {
-            try persist()
+            try persist(records: records, clearedRecordIDs: clearedRecordIDs)
             return .inserted
         } catch {
             return .insertedWithPersistenceFailure(errorDescription: error.localizedDescription)
         }
     }
 
-    public func clear() throws {
-        try persist([])
+    /// Remember deleted IDs when the source can replay records after a clear.
+    public func clear(rememberingRecordIDs: Bool = false) throws {
+        var updatedClearedIDs = clearedRecordIDs
+        if rememberingRecordIDs { updatedClearedIDs.formUnion(records.map(\.id)) }
+        try persist(records: [], clearedRecordIDs: updatedClearedIDs)
         records.removeAll()
+        clearedRecordIDs = updatedClearedIDs
     }
 
-    private func persist(_ recordsToPersist: [Record]? = nil) throws {
+    private func persist(records: [Record], clearedRecordIDs: Set<UUID>) throws {
         guard let fileURL else { return }
         try FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .millisecondsSince1970
-        try encoder.encode(Archive(version: 1, records: recordsToPersist ?? records)).write(to: fileURL, options: .atomic)
+        let archive = Archive(version: 1, records: records, clearedRecordIDs: clearedRecordIDs.isEmpty ? nil : clearedRecordIDs)
+        try encoder.encode(archive).write(to: fileURL, options: .atomic)
     }
 }

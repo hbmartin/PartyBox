@@ -233,6 +233,7 @@ final class ControllerCoordinator {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let historyStore: JSONRecordStore<PersonalMatchRecord>
     @ObservationIgnored private let cupHistoryStore: JSONRecordStore<PersonalCupRecord>
+    @ObservationIgnored private var historyOperation: (id: UUID, task: Task<Void, Never>)?
     @ObservationIgnored private let motionSampler: any MotionSampling
     @ObservationIgnored private let diagnosticsExporter: DiagnosticsExporter
     @ObservationIgnored private let logger = Logger(subsystem: "PartyBoxController", category: "ControllerCoordinator")
@@ -338,15 +339,8 @@ final class ControllerCoordinator {
         let generation = UUID()
         lifecycleGeneration = generation
         isStarted = true
-        async let storedMatches = historyStore.all()
-        async let storedCups = cupHistoryStore.all()
-        let (matches, cups) = await (storedMatches, storedCups)
-#if DEBUG
-        if let checkpoint = startLoadCheckpointForTesting { await checkpoint() }
-#endif
+        await updateHistory { [self] in await loadPersonalHistory(generation: generation) }
         guard isStarted, lifecycleGeneration == generation else { return }
-        personalHistory = matches.sorted { $0.endedAt > $1.endedAt }
-        personalCupHistory = cups.sorted { $0.endedAt > $1.endedAt }
 #if DEBUG
         if let scenario = configuration.scenario {
             applyFixture(scenario: scenario)
@@ -541,15 +535,19 @@ final class ControllerCoordinator {
     }
 
     func clearPersonalHistory() async {
+        await updateHistory { [self] in await clearSavedHistory() }
+    }
+
+    private func clearSavedHistory() async {
         do {
-            try await historyStore.clear()
+            try await historyStore.clear(rememberingRecordIDs: true)
             personalHistory = []
             matchHistoryPersistenceError = nil
         } catch {
             matchHistoryPersistenceError = "Match history could not be cleared: \(error.localizedDescription)"
         }
         do {
-            try await cupHistoryStore.clear()
+            try await cupHistoryStore.clear(rememberingRecordIDs: true)
             personalCupHistory = []
             cupHistoryPersistenceError = nil
         } catch {
@@ -679,7 +677,36 @@ final class ControllerCoordinator {
         controllerScreen?.requestedInputs ?? []
     }
 
+    private func updateHistory(_ update: @escaping @MainActor () async -> Void) async {
+        // Keep the store operation and its visible update in the same order.
+        let previous = historyOperation?.task
+        let id = UUID()
+        let task = Task { @MainActor in
+            await previous?.value
+            await update()
+        }
+        historyOperation = (id, task)
+        await task.value
+        if historyOperation?.id == id { historyOperation = nil }
+    }
+
+    private func loadPersonalHistory(generation: UUID) async {
+        async let storedMatches = historyStore.all()
+        async let storedCups = cupHistoryStore.all()
+        let (matches, cups) = await (storedMatches, storedCups)
+#if DEBUG
+        if let checkpoint = startLoadCheckpointForTesting { await checkpoint() }
+#endif
+        guard isStarted, lifecycleGeneration == generation else { return }
+        personalHistory = matches.sorted { $0.endedAt > $1.endedAt }
+        personalCupHistory = cups.sorted { $0.endedAt > $1.endedAt }
+    }
+
     private func appendPersonalHistory(_ record: PersonalMatchRecord) async {
+        await updateHistory { [self] in await savePersonalMatch(record) }
+    }
+
+    private func savePersonalMatch(_ record: PersonalMatchRecord) async {
         let result = await historyStore.append(record)
         guard result.wasInserted else { return }
         if !personalHistory.contains(where: { $0.id == record.id }) {
@@ -694,6 +721,10 @@ final class ControllerCoordinator {
     }
 
     private func appendPersonalCupHistory(_ record: PersonalCupRecord) async {
+        await updateHistory { [self] in await savePersonalCup(record) }
+    }
+
+    private func savePersonalCup(_ record: PersonalCupRecord) async {
         let result = await cupHistoryStore.append(record)
         guard result.wasInserted else { return }
         if !personalCupHistory.contains(where: { $0.id == record.id }) {

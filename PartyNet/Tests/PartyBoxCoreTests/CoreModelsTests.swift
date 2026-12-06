@@ -679,7 +679,40 @@ struct CoreModelsTests {
         #expect(await reader.all() == [record])
         try await reader.clear()
         #expect(await reader.all().isEmpty)
-        #expect(await JSONRecordStore<MatchRecord>(fileURL: url).all().isEmpty)
+        let cleared = JSONRecordStore<MatchRecord>(fileURL: url)
+        #expect(await cleared.all().isEmpty)
+        #expect(await cleared.append(record) == .inserted)
+    }
+
+    @Test func historyRemembersClearedIDsAcrossMultipleClearsAndReopens() async throws {
+        struct LegacyArchive: Encodable {
+            let version = 1
+            let records: [MatchRecord]
+        }
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let url = directory.appendingPathComponent("history.json")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let first = match(id: UUID())
+        let second = match(id: UUID())
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .millisecondsSince1970
+        try encoder.encode(LegacyArchive(records: [first])).write(to: url)
+
+        let legacy = JSONRecordStore<MatchRecord>(fileURL: url)
+        #expect(await legacy.all() == [first])
+        try await legacy.clear(rememberingRecordIDs: true)
+
+        let reopened = JSONRecordStore<MatchRecord>(fileURL: url)
+        #expect(await reopened.append(first) == .duplicate)
+        #expect(await reopened.append(second) == .inserted)
+        try await reopened.clear(rememberingRecordIDs: true)
+
+        let cleared = JSONRecordStore<MatchRecord>(fileURL: url)
+        #expect(await cleared.append(first) == .duplicate)
+        #expect(await cleared.append(second) == .duplicate)
+        #expect(await cleared.all().isEmpty)
     }
 
     @Test func historyAppendDistinguishesDuplicatesFromPersistenceFailures() async throws {
@@ -713,7 +746,7 @@ struct CoreModelsTests {
         try Data("blocked".utf8).write(to: storageDirectory)
 
         await #expect(throws: (any Error).self) {
-            try await store.clear()
+            try await store.clear(rememberingRecordIDs: true)
         }
         #expect(await store.all() == [record])
     }

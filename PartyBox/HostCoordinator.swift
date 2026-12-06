@@ -160,6 +160,7 @@ final class HostCoordinator {
     @ObservationIgnored private var isStarted = false
     @ObservationIgnored private var lifecycleGeneration = UUID()
     @ObservationIgnored private var currentParticipants: [GameParticipant] = []
+    @ObservationIgnored private var currentMatchAdmissions: [ControllerID: UUID] = [:]
     @ObservationIgnored private var currentMatchID: UUID?
     @ObservationIgnored private var pendingGameEventBatches: [[GameEvent]] = []
     @ObservationIgnored private var gameEventOperation: (id: UUID, task: Task<Void, Never>)?
@@ -174,6 +175,7 @@ final class HostCoordinator {
         var lastStateWasRoster = false
         var results: [HostPresentation] = []
         var cues: [(presentation: HostPresentation, expiresAt: ContinuousClock.Instant)] = []
+        var replayResults: [HostPresentation] = []
 
         init(id: UUID, playerID: PlayerID, connectionID: UUID, generation: UUID, task: Task<Void, Never>) {
             self.id = id
@@ -209,6 +211,9 @@ final class HostCoordinator {
     var controllerDeliveryInProgressForTesting: Bool { !controllerDeliveries.isEmpty }
     func controllerDeliveryTaskForTesting(for controllerID: ControllerID) -> Task<Void, Never>? {
         controllerDeliveries[controllerID]?.task
+    }
+    func controllerDeliveryIDForTesting(for controllerID: ControllerID) -> UUID? {
+        controllerDeliveries[controllerID]?.id
     }
     @ObservationIgnored private var startCheckpointForTesting: (@MainActor () async -> Void)?
     @ObservationIgnored private var finishMatchCheckpointForTesting: (@MainActor () async -> Void)?
@@ -688,7 +693,7 @@ final class HostCoordinator {
             if case .cupComplete(let record) = phase,
                let controllerID = host.controllerID(for: player.id),
                let personalRecord = PersonalCupRecord(record: record, controllerID: controllerID) {
-                delivery(for: player.id)?.results.append(.cupCompleted(personalRecord))
+                delivery(for: player.id)?.replayResults.append(.cupCompleted(personalRecord))
             }
         case .playerDisconnected(let player):
             if player.kind == .human, captainID == player.id { promoteCaptain() }
@@ -831,6 +836,9 @@ final class HostCoordinator {
         botDifficultyChange = nil
         clearReadiness()
         currentParticipants = participants
+        currentMatchAdmissions = participants.reduce(into: [:]) { admissions, participant in
+            admissions[participant.controllerID] = host.admissionID(for: participant.controllerID)
+        }
         currentMatchIsCup = isCupEvent
         let matchID = UUID()
         currentMatchID = matchID
@@ -963,7 +971,8 @@ final class HostCoordinator {
         records.applyMatchAppend(record, result: historyResult)
         for participant in participants {
             guard livePlayer(for: participant) != nil,
-                  let admissionID = host.admissionID(for: participant.controllerID) else { continue }
+                  let admissionID = currentMatchAdmissions[participant.controllerID],
+                  host.admissionID(for: participant.controllerID) == admissionID else { continue }
             let delivery = delivery(for: participant.player.id)
             var replay = matchReplays[participant.controllerID] ?? MatchReplay(admissionID: admissionID)
             if replay.admissionID != admissionID { replay = MatchReplay(admissionID: admissionID) }
@@ -986,6 +995,7 @@ final class HostCoordinator {
         }
         turnOrder.rotateAfterMatch(active: identityMatchedIDs, winner: identityMatchedWinner)
         updateBotDifficulty(after: outcome, participants: participants, gameID: game.descriptor.id)
+        currentMatchAdmissions.removeAll()
         currentMatchID = nil
         pendingGameEventBatches = []
         currentSession = nil
@@ -1372,7 +1382,11 @@ final class HostCoordinator {
            replay.queuedConnectionID != connectionID {
             let retainedIDs = Set(records.historyRecords.map(\.id))
             replay.records.removeAll { !retainedIDs.contains($0.id) }
-            delivery.results = replay.records.map { matchPresentation($0, for: controllerID) }
+            if !replay.records.isEmpty {
+                delivery.roster = host.players
+                delivery.needsLayout = true
+                delivery.replayResults = replay.records.map { matchPresentation($0, for: controllerID) }
+            }
             replay.queuedConnectionID = connectionID
             matchReplays[controllerID] = replay
         }
@@ -1397,7 +1411,7 @@ final class HostCoordinator {
             let cue = delivery.cues.removeFirst()
             if now < cue.expiresAt { return cue.presentation }
         }
-        return nil
+        return delivery.replayResults.isEmpty ? nil : delivery.replayResults.removeFirst()
     }
 
     private func drainControllerDelivery(for controllerID: ControllerID, deliveryID: UUID, generation: UUID) async {
@@ -1479,6 +1493,7 @@ final class HostCoordinator {
         currentMatchID = nil
         statusMessage = "Starting local party…"
         currentParticipants = []
+        currentMatchAdmissions.removeAll()
         resetCup()
         botsNeedReconciliation = false
         eliminatedControllers = []
