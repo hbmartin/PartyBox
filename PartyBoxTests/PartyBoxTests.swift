@@ -2083,20 +2083,17 @@ struct PartyBoxTests {
                 #expect(coordinator.historyRecords.reversed().map(\.id) == matchIDs)
                 let persistedCups = await JSONRecordStore<CupRecord>(fileURL: cupArchive).all()
                 #expect(coordinator.cupRecords.map(\.id) == persistedCups.map(\.id))
-                if explicitRestart && checkpoint == .finalMatch {
-                    #expect(persistedCups.isEmpty)
-                } else {
-                    try #require(persistedCups.count == 1)
-                    let persistedCup = try #require(persistedCups.first)
-                    if checkpoint == .cup { #expect([persistedCup.id] == savedCupIDs) }
-                    #expect(persistedCup.matchRecordIDs == matchIDs)
-                    #expect(coordinator.cupRecords.first?.matchRecordIDs == matchIDs)
-                    #expect(persistedCup.gameIDs == gameIDs)
-                    #expect(persistedCup.standings.map(\.controllerID) == [captain.controllerID, original.controllerID])
-                    #expect(persistedCup.standings.map(\.points) == [24, 18])
-                    #expect(persistedCup.standings.map(\.eventWins) == [3, 0])
-                    #expect(coordinator.cupRecords.first?.standings == persistedCup.standings)
-                }
+                // A stop at either save still keeps the finished Cup; only its replay is tied to the session.
+                try #require(persistedCups.count == 1)
+                let persistedCup = try #require(persistedCups.first)
+                if checkpoint == .cup { #expect([persistedCup.id] == savedCupIDs) }
+                #expect(persistedCup.matchRecordIDs == matchIDs)
+                #expect(coordinator.cupRecords.first?.matchRecordIDs == matchIDs)
+                #expect(persistedCup.gameIDs == gameIDs)
+                #expect(persistedCup.standings.map(\.controllerID) == [captain.controllerID, original.controllerID])
+                #expect(persistedCup.standings.map(\.points) == [24, 18])
+                #expect(persistedCup.standings.map(\.eventWins) == [3, 0])
+                #expect(coordinator.cupRecords.first?.standings == persistedCup.standings)
 
                 let returnPort = try #require(host.port)
                 await returning.connect(host: "127.0.0.1", port: returnPort)
@@ -2136,6 +2133,8 @@ struct PartyBoxTests {
                 try await waitUntil { coordinator.captainID == captainID && peerLog.roster?.count == 2 }
 
                 let outcome = gameOutcome(for: host.players, winner: captainID)
+                // The duplicate Cup gets a different champion, so the screen shows which record won.
+                let duplicateOutcome = gameOutcome(for: host.players, winner: peerID)
                 let readyTime = ContinuousClock().now
                 var completedCupIDs: [UUID] = []
                 for cupIndex in 0..<10 {
@@ -2145,14 +2144,20 @@ struct PartyBoxTests {
                         let now = readyTime.advanced(by: .seconds(cupIndex * 3 + event))
                         coordinator.perform(.select, source: .controller(peerID), now: now)
                         try #require(coordinator.phase == .playing)
-                        await coordinator.finishCurrentMatchForTesting(outcome, cupRecordID: duplicateID)
+                        await coordinator.finishCurrentMatchForTesting(
+                            duplicateID == nil ? outcome : duplicateOutcome, cupRecordID: duplicateID
+                        )
                     }
                     guard case .cupComplete(let cup) = coordinator.phase else {
                         Issue.record("Expected the Cup completion screen")
                         return
                     }
                     if let duplicateID {
-                        #expect(cup.id == duplicateID)
+                        // A duplicate ID shows the Cup already in history, not the unsaved one.
+                        let storedCup = try #require(coordinator.cupRecords.first { $0.id == duplicateID })
+                        #expect(cup == storedCup)
+                        #expect(cup.champions.map(\.controllerID) == [captain.controllerID])
+                        #expect(coordinator.statusMessage == "Captain won the Party Cup")
                     } else {
                         completedCupIDs.append(cup.id)
                     }
@@ -2417,6 +2422,44 @@ struct PartyBoxTests {
         #expect(coordinator.phase == .lobby)
         #expect(coordinator.currentScene == nil)
         #expect(coordinator.cupRecords.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func duplicateCupCompletionScoresTheMatchOnce() async throws {
+        let coordinator = HostCoordinator(configuration: .init(arguments: [
+            "PartyBox", "--ui-testing", "--scenario", "cup-final-match", "--disable-effects",
+        ]))
+        await coordinator.start()
+        let gate = CleanupGate()
+        coordinator.setFinishMatchCheckpointForTesting { await gate.wait() }
+        let players = coordinator.host.players
+        let winner = try #require(players.first?.id)
+        let outcome = gameOutcome(for: players, winner: winner)
+        let first = Task { await coordinator.finishCurrentMatchForTesting(outcome) }
+        defer {
+            gate.release()
+            first.cancel()
+        }
+        try await waitUntil { gate.isWaiting }
+
+        // A second finisher arriving while the first one saves must return without scoring again.
+        @MainActor final class Flag { var isSet = false }
+        let duplicateReturned = Flag()
+        let duplicate = Task {
+            await coordinator.finishCurrentMatchForTesting(outcome)
+            duplicateReturned.isSet = true
+        }
+        defer { duplicate.cancel() }
+        try await waitUntil { duplicateReturned.isSet }
+        gate.release()
+        await first.value
+
+        let match = try #require(coordinator.historyRecords.first)
+        #expect(coordinator.historyRecords.count == 1)
+        let cup = try #require(coordinator.cupRecords.first)
+        #expect(coordinator.cupRecords.count == 1)
+        #expect(cup.matchRecordIDs == [match.id])
+        #expect(cup.standings.map(\.eventWins).reduce(0, +) == 1)
+        #expect(coordinator.phase == .cupComplete(cup))
     }
 
     @Test func failedCupEventStartDoesNotAdvanceTheEventIndex() async {

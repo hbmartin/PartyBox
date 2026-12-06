@@ -132,8 +132,9 @@ final class HostRecords {
                 }
                 didPublish()
             }
-            if let completingCup, completingCup.isCurrentSession() {
-                // Finish both writes before a queued clear or recovery load can run.
+            if let completingCup {
+                // Finish both writes before a queued clear or recovery load can run. A Cup whose
+                // session has ended is still saved, but is shown and replayed only in its own session.
                 await saveCup(
                     completingCup.record,
                     afterSaving: completingCup.afterSaving,
