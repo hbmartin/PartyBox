@@ -27,6 +27,13 @@ final class HostRecords {
 
     typealias DiagnosticsExporter = @Sendable (DiagnosticsReport) async throws -> DiagnosticsExport
 
+    struct CupCompletion {
+        let record: CupRecord
+        let afterSaving: (@MainActor () async -> Void)?
+        let isCurrentSession: @MainActor () -> Bool
+        let didSave: @MainActor (JSONRecordAppendResult) -> Void
+    }
+
     private(set) var historyRecords: [MatchRecord] = []
     private(set) var cupRecords: [CupRecord] = []
     private(set) var matchHistoryPersistenceError: String?
@@ -49,12 +56,10 @@ final class HostRecords {
     @ObservationIgnored private let logger = Logger(subsystem: "PartyBox", category: "HostRecords")
 #if DEBUG
     @ObservationIgnored var beforeInstallingHistoryForTesting: (@MainActor () async -> Void)?
-    @ObservationIgnored var afterSavingMatchForTesting: (@MainActor () async -> Void)?
-    @ObservationIgnored var afterSavingCupForTesting: (@MainActor () async -> Void)?
     var historyOperationIDForTesting: UUID? { historyOperation?.id }
 
     func installCupFixture(_ record: CupRecord) {
-        applyCupAppend(record, result: .inserted)
+        installCup(record)
     }
 #endif
 
@@ -83,10 +88,14 @@ final class HostRecords {
             async let matchLoad = historyStore.all()
             async let cupLoad = cupHistoryStore.all()
             let (matches, cups) = await (matchLoad, cupLoad)
-#if DEBUG
-            if let checkpoint = beforeInstallingHistoryForTesting { await checkpoint() }
-#endif
             guard shouldInstall() else { return }
+#if DEBUG
+            if let checkpoint = beforeInstallingHistoryForTesting {
+                beforeInstallingHistoryForTesting = nil
+                await checkpoint()
+                guard shouldInstall() else { return }
+            }
+#endif
             matchRecordIDs = Set(matches.map(\.id))
             cupRecordIDs = Set(cups.map(\.id))
             historyRecords = matches.sorted { $0.endedAt > $1.endedAt }
@@ -104,55 +113,67 @@ final class HostRecords {
 
     func appendMatch(
         _ record: MatchRecord,
-        shouldPublish: @escaping @MainActor () -> Bool = { true }
+        completingCup: CupCompletion? = nil,
+        afterSaving: (@MainActor () async -> Void)? = nil,
+        shouldPublish: @escaping @MainActor () -> Bool = { true },
+        didPublish: @escaping @MainActor () -> Void = {}
     ) async {
         await updateHistory { [self] in
             let result = await historyStore.append(record)
-#if DEBUG
-            if let checkpoint = afterSavingMatchForTesting { await checkpoint() }
-#endif
-            guard shouldPublish() else { return }
-            applyMatchAppend(record, result: result)
+            if result.wasInserted {
+                matchHistoryPersistenceError = result.persistenceErrorDescription.map {
+                    "This match is available for this session but could not be saved: \($0)"
+                }
+            }
+            if let afterSaving { await afterSaving() }
+            if shouldPublish() {
+                if result.wasInserted, matchRecordIDs.insert(record.id).inserted {
+                    historyRecords.insert(record, at: 0)
+                }
+                didPublish()
+            }
+            if let completingCup, completingCup.isCurrentSession() {
+                // Finish both writes before a queued clear or recovery load can run.
+                await saveCup(
+                    completingCup.record,
+                    afterSaving: completingCup.afterSaving,
+                    shouldPublish: completingCup.isCurrentSession,
+                    didSave: completingCup.didSave
+                )
+            }
         }
     }
 
     func appendCup(
         _ record: CupRecord,
-        shouldPublish: @escaping @MainActor () -> Bool = { true },
-        didPublish: @escaping @MainActor () -> Void = {}
+        shouldPublish: @escaping @MainActor () -> Bool = { true }
     ) async {
         await updateHistory { [self] in
-            let result = await cupHistoryStore.append(record)
-#if DEBUG
-            if let checkpoint = afterSavingCupForTesting { await checkpoint() }
-#endif
-            guard result.wasInserted, shouldPublish() else { return }
-            applyCupAppend(record, result: result)
-            didPublish()
+            await saveCup(record, shouldPublish: shouldPublish)
         }
     }
 
-    private func applyMatchAppend(_ record: MatchRecord, result: JSONRecordAppendResult) {
-        guard result.wasInserted else { return }
-        if matchRecordIDs.insert(record.id).inserted {
-            historyRecords.insert(record, at: 0)
+    private func saveCup(
+        _ record: CupRecord,
+        afterSaving: (@MainActor () async -> Void)? = nil,
+        shouldPublish: @MainActor () -> Bool,
+        didSave: @MainActor (JSONRecordAppendResult) -> Void = { _ in }
+    ) async {
+        let result = await cupHistoryStore.append(record)
+        if result.wasInserted {
+            cupHistoryPersistenceError = result.persistenceErrorDescription.map {
+                "This Party Cup is available now but could not be saved: \($0)"
+            }
         }
-        if let error = result.persistenceErrorDescription {
-            matchHistoryPersistenceError = "This match is available for this session but could not be saved: \(error)"
-        } else {
-            matchHistoryPersistenceError = nil
-        }
+        if let afterSaving { await afterSaving() }
+        guard shouldPublish() else { return }
+        if result.wasInserted { installCup(record) }
+        didSave(result)
     }
 
-    private func applyCupAppend(_ record: CupRecord, result: JSONRecordAppendResult) {
-        guard result.wasInserted else { return }
+    private func installCup(_ record: CupRecord) {
         if cupRecordIDs.insert(record.id).inserted {
             cupRecords.insert(record, at: 0)
-        }
-        if let error = result.persistenceErrorDescription {
-            cupHistoryPersistenceError = "This Party Cup is available now but could not be saved: \(error)"
-        } else {
-            cupHistoryPersistenceError = nil
         }
     }
 
