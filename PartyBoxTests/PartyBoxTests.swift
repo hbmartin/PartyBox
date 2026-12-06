@@ -346,6 +346,61 @@ struct PartyBoxTests {
         }
     }
 
+    @Test(.timeLimit(.minutes(1))) func applicationTerminationWaitsForFinalCupSave() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let matchArchive = directory.appendingPathComponent("history.json")
+        let cupArchive = directory.appendingPathComponent("cups-v1.json")
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let coordinator = HostCoordinator(
+            configuration: .init(arguments: ["PartyBox", "--scenario", "cup-final-match", "--disable-effects"]),
+            historyFileURL: matchArchive
+        )
+        let lifecycle = PartyBoxApplicationLifecycle(coordinator: coordinator)
+        let pendingSave = CleanupGate()
+
+        try await withHostCleanup(coordinator, gates: [pendingSave]) {
+            await lifecycle.start().value
+            try #require(coordinator.phase == .playing)
+            let players = coordinator.host.players
+            let winner = try #require(players.first?.id)
+            coordinator.setFinishMatchCheckpointForTesting { await pendingSave.wait() }
+            coordinator.handleGameEventsForTesting([.completed(gameOutcome(for: players, winner: winner))])
+            try await waitUntil { pendingSave.isWaiting }
+
+            let appendOperation = try #require(coordinator.historyOperationIDForTesting)
+            let savedMatches = await JSONRecordStore<MatchRecord>(fileURL: matchArchive).all()
+            try #require(savedMatches.count == 1)
+            let cupsBeforeQuit = await JSONRecordStore<CupRecord>(fileURL: cupArchive).all()
+            try #require(cupsBeforeQuit.isEmpty)
+
+            let termination = ApplicationTerminationGate()
+            var replyCount = 0
+            var cupExistedAtReply = false
+            #expect(termination.begin(
+                timeout: .seconds(10),
+                shutdown: { await lifecycle.stop() },
+                reply: {
+                    replyCount += 1
+                    cupExistedAtReply = FileManager.default.fileExists(atPath: cupArchive.path)
+                }
+            ) == .started)
+            try await waitUntil {
+                if replyCount > 0 { return true }
+                guard let operation = coordinator.historyOperationIDForTesting else { return false }
+                return operation != appendOperation
+            }
+            #expect(replyCount == 0)
+
+            pendingSave.release()
+            try await waitUntil { replyCount > 0 && coordinator.historyOperationIDForTesting == nil }
+            #expect(replyCount == 1)
+            #expect(cupExistedAtReply)
+            let savedCups = await JSONRecordStore<CupRecord>(fileURL: cupArchive).all()
+            #expect(savedCups.map(\.matchRecordIDs) == [savedMatches.map(\.id)])
+        }
+    }
+
     @Test func applicationTerminationGateRepliesOnceAfterShutdown() async throws {
         let gate = ApplicationTerminationGate()
         let cleanup = CleanupGate()
