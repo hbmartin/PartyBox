@@ -144,6 +144,10 @@ struct PartyBoxTests {
         case failed
     }
 
+    enum HistoryClearFailure: CaseIterable {
+        case none, matches, cups
+    }
+
     private actor LobbyLayoutWriteFault {
         private var isArmed = false
         private(set) var didFail = false
@@ -208,6 +212,13 @@ struct PartyBoxTests {
                 case .cupCompleted(let record): record.id
                 default: nil
                 }
+            }
+        }
+
+        var cupResults: [PersonalCupRecord] {
+            presentations.compactMap {
+                guard case .cupCompleted(let record) = $0 else { return nil }
+                return record
             }
         }
 
@@ -1448,7 +1459,8 @@ struct PartyBoxTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1))) func matchResultDoesNotReplayToAReadmittedParticipant() async throws {
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func matchResultStaysWithOriginalAdmission(remainsConnectedAtFinish: Bool) async throws {
         try await withDependencies {
             $0.continuousClock = ContinuousClock()
         } operation: {
@@ -1462,9 +1474,9 @@ struct PartyBoxTests {
             let readmitted = PartyClient(controllerID: controllerID, displayName: "Peer")
             let returning = PartyClient(controllerID: controllerID, displayName: "Peer")
             let others = [PartyClient(displayName: "Beta"), PartyClient(displayName: "Gamma")]
-            let returningLog = PresentationLog()
-            let returningListener = returningLog.observe(returning)
-            defer { returningListener.cancel() }
+            let readmittedLog = PresentationLog()
+            let listener = readmittedLog.observe(remainsConnectedAtFinish ? readmitted : returning)
+            defer { listener.cancel() }
 
             let clients = [captain, original] + others + [readmitted, returning]
             try await withHostCleanup(coordinator, clients: clients) {
@@ -1488,28 +1500,30 @@ struct PartyBoxTests {
                 try #require(readmitted.player?.id == peerID)
                 let newAdmission = try #require(host.admissionID(for: controllerID))
                 try #require(newAdmission != originalAdmission)
-                await readmitted.interruptForTesting()
-                try await waitUntil { host.players.contains { $0.id == peerID && !$0.isConnected } }
+                if !remainsConnectedAtFinish {
+                    await readmitted.interruptForTesting()
+                    try await waitUntil { host.players.contains { $0.id == peerID && !$0.isConnected } }
+                }
                 try #require(coordinator.phase == .playing)
                 await coordinator.finishCurrentMatchForTesting(outcome)
                 let oldResult = try #require(coordinator.historyRecords.first)
                 #expect(oldResult.participants.contains { $0.controllerID == controllerID })
 
-                await returning.connect(host: "127.0.0.1", port: port)
+                if !remainsConnectedAtFinish { await returning.connect(host: "127.0.0.1", port: port) }
                 try #require(host.admissionID(for: controllerID) == newAdmission)
                 try await waitUntil {
-                    guard case .gameOver? = returningLog.latest else { return false }
+                    guard case .gameOver? = readmittedLog.latest else { return false }
                     return coordinator.controllerDeliveryIDForTesting(for: controllerID) == nil
                 }
 
-                // A later result on the same connection confirms any earlier replay has arrived.
+                // A result from the next match lets the client read all earlier results on this connection.
                 coordinator.perform(.select)
                 try #require(coordinator.phase == .playing)
                 await coordinator.finishCurrentMatchForTesting(outcome)
                 try #require(coordinator.historyRecords.count == 2)
                 let newResult = try #require(coordinator.historyRecords.first?.id)
-                try await waitUntil { returningLog.resultIDs.contains(newResult) }
-                #expect(returningLog.resultIDs == [newResult])
+                try await waitUntil { readmittedLog.resultIDs.contains(newResult) }
+                #expect(readmittedLog.resultIDs == [newResult])
             }
         }
     }
@@ -1555,12 +1569,7 @@ struct PartyBoxTests {
                 let peerID = try #require(peer.player?.id)
                 try await waitUntil { coordinator.captainID == captainID && captainLog.roster?.count == 2 }
 
-                enterCupSetup(coordinator)
-                for index in 0..<3 {
-                    if index > 0 { coordinator.perform(.down) }
-                    coordinator.perform(.select)
-                }
-                try #require(coordinator.selectedCupGameIDs.count == 3)
+                try selectThreeCupEvents(coordinator)
                 let outcome = gameOutcome(for: host.players, winner: captainID)
                 let readyTime = ContinuousClock().now
                 for event in 0..<3 {
@@ -1605,6 +1614,167 @@ struct PartyBoxTests {
 
                 replayGate.release()
                 try await waitUntil { peerLog.resultIDs == results + results }
+            }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: HistoryClearFailure.allCases)
+    func reconnectReplaysOnlyHistoryRetainedAfterAClear(failure: HistoryClearFailure) async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            let matchArchive = directory.appendingPathComponent("history.json")
+            let cupArchive = directory.appendingPathComponent("cups-v1.json")
+            defer { try? FileManager.default.removeItem(at: directory) }
+
+            let heldLayout = CleanupGate()
+            let writeClock = AnyClock(TestClock())
+            let replayConnection = ControllerConnection(displayName: "Peer", welcomeNumber: 2)
+            let host = PartyHost(transportFactory: { inputs in
+                HostTransport(inputs: inputs, controlWriteClock: writeClock) { connection, message in
+                    if await replayConnection.matches(ObjectIdentifier(connection), sending: message),
+                       case .layout(.gameOver)? = PresentationLog.decode(message) {
+                        await heldLayout.wait()
+                    }
+                    try Task.checkCancellation()
+                    try await connection.send(message)
+                }
+            })
+            let coordinator = HostCoordinator(
+                configuration: .init(arguments: ["PartyBox", "--disable-effects"]), historyFileURL: matchArchive, host: host
+            )
+            let captain = PartyClient(displayName: "Captain")
+            let peer = PartyClient(displayName: "Peer")
+            let arrival = PartyClient(displayName: "Arrival")
+            let peerLog = PresentationLog()
+            let peerListener = peerLog.observe(peer)
+            defer { peerListener.cancel() }
+
+            try await withHostCleanup(coordinator, clients: [captain, peer, arrival], gates: [heldLayout]) {
+                await coordinator.start()
+                let port = try #require(host.port)
+                await captain.connect(host: "127.0.0.1", port: port)
+                let captainID = try #require(captain.player?.id)
+                await peer.connect(host: "127.0.0.1", port: port)
+                let peerID = try #require(peer.player?.id)
+                try await waitUntil { coordinator.captainID == captainID && peerLog.roster?.count == 2 }
+                try selectThreeCupEvents(coordinator)
+                let outcome = gameOutcome(for: host.players, winner: captainID)
+                let draw = GameOutcome(
+                    title: "DRAW", subtitle: "", winner: nil,
+                    playerOutcomes: host.players.map { .init(playerID: $0.id, outcome: .draw) }, metrics: []
+                )
+                let readyTime = ContinuousClock().now
+                for event in 0..<3 {
+                    coordinator.perform(.select, source: .controller(peerID), now: readyTime.advanced(by: .seconds(event)))
+                    try #require(coordinator.phase == .playing)
+                    await coordinator.finishCurrentMatchForTesting(event == 0 ? draw : outcome)
+                }
+                guard case .cupComplete(let cup) = coordinator.phase else {
+                    Issue.record("Expected the completed Cup")
+                    return
+                }
+                let liveResults = cup.matchRecordIDs + [cup.id]
+                try await waitUntil { peerLog.resultIDs == liveResults && !coordinator.controllerDeliveryInProgressForTesting }
+                try #require(coordinator.historyPersistenceError == nil)
+
+                await peer.interruptForTesting()
+                try await waitUntil { host.players.contains { $0.id == peerID && !$0.isConnected } }
+                await peer.connect(host: "127.0.0.1", port: port)
+                try await waitUntil { heldLayout.isWaiting && coordinator.statusMessage == "Peer reconnected" }
+                try #require(peerLog.resultIDs == liveResults)
+
+                if failure != .none {
+                    let blockedArchive = failure == .matches ? matchArchive : cupArchive
+                    try FileManager.default.removeItem(at: blockedArchive)
+                    try FileManager.default.createDirectory(at: blockedArchive, withIntermediateDirectories: false)
+                }
+                coordinator.perform(.back)
+                try #require(coordinator.phase == .gameMenu)
+                coordinator.perform(.down)
+                coordinator.perform(.select)
+                try #require(coordinator.phase == .history)
+                coordinator.requestHistoryClear()
+                await coordinator.confirmHistoryClear()
+                let retainedMatches = failure == .matches ? cup.matchRecordIDs : []
+                let retainedCups = failure == .cups ? [cup.id] : []
+                #expect(coordinator.historyRecords.reversed().map(\.id) == retainedMatches)
+                #expect(coordinator.cupRecords.map(\.id) == retainedCups)
+                #expect((coordinator.historyPersistenceError != nil) == (failure != .none))
+
+                heldLayout.release()
+                try await waitUntil { coordinator.controllerDeliveryIDForTesting(for: peer.controllerID) == nil }
+                // The next roster reaches the peer after any results sent from the held queue.
+                await arrival.connect(host: "127.0.0.1", port: port)
+                try await waitUntil { peerLog.roster?.contains(where: { $0.displayName == "Arrival" }) == true }
+                #expect(peerLog.resultIDs == liveResults + retainedMatches + retainedCups)
+            }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1))) func cupPointsAndFinalResultFollowTheControllerAcrossAdmissions() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let host = PartyHost()
+            let coordinator = HostCoordinator(
+                configuration: .init(arguments: ["PartyBox", "--ui-testing", "--disable-effects"]), host: host
+            )
+            let captain = PartyClient(displayName: "Captain")
+            let controllerID = ControllerID()
+            let original = PartyClient(controllerID: controllerID, displayName: "Peer")
+            let readmitted = PartyClient(controllerID: controllerID, displayName: "Peer")
+            let peerLog = PresentationLog()
+            let peerListener = peerLog.observe(readmitted)
+            defer { peerListener.cancel() }
+
+            try await withHostCleanup(coordinator, clients: [captain, original, readmitted]) {
+                await coordinator.start()
+                let port = try #require(host.port)
+                await captain.connect(host: "127.0.0.1", port: port)
+                let captainID = try #require(captain.player?.id)
+                await original.connect(host: "127.0.0.1", port: port)
+                let originalID = try #require(original.player?.id)
+                let originalAdmission = try #require(host.admissionID(for: controllerID))
+                try await waitUntil { coordinator.captainID == captainID && host.players.filter(\.isConnected).count == 2 }
+                try selectThreeCupEvents(coordinator)
+
+                coordinator.perform(.select, source: .controller(originalID))
+                try #require(coordinator.phase == .playing)
+                await coordinator.finishCurrentMatchForTesting(gameOutcome(for: host.players, winner: originalID))
+                let openingPoints = try #require(coordinator.cupPoints[controllerID])
+                #expect(openingPoints == 8)
+
+                await original.stop()
+                try await waitUntil { host.admissionID(for: controllerID) == nil }
+                await readmitted.connect(host: "127.0.0.1", port: port)
+                let peerID = try #require(readmitted.player?.id)
+                let newAdmission = try #require(host.admissionID(for: controllerID))
+                try #require(newAdmission != originalAdmission)
+                let outcome = gameOutcome(for: host.players, winner: captainID)
+                let readyTime = ContinuousClock().now
+                for event in 1..<3 {
+                    coordinator.perform(.select, source: .controller(peerID), now: readyTime.advanced(by: .seconds(event)))
+                    try #require(coordinator.phase == .playing)
+                    await coordinator.finishCurrentMatchForTesting(outcome)
+                }
+                guard case .cupComplete(let cup) = coordinator.phase else {
+                    Issue.record("Expected the completed Cup")
+                    return
+                }
+                try await waitUntil { peerLog.cupResults.count == 1 }
+                let liveResult = try #require(peerLog.cupResults.first)
+                #expect(liveResult.id == cup.id)
+                #expect(liveResult.points == openingPoints + 12)
+                #expect(liveResult.eventWins == 1)
+
+                await readmitted.interruptForTesting()
+                try await waitUntil { host.players.contains { $0.id == peerID && !$0.isConnected } }
+                await readmitted.connect(host: "127.0.0.1", port: port)
+                try #require(host.admissionID(for: controllerID) == newAdmission)
+                try await waitUntil { peerLog.cupResults.count == 2 }
+                #expect(peerLog.cupResults == [liveResult, liveResult])
             }
         }
     }
@@ -2563,6 +2733,15 @@ struct PartyBoxTests {
         }
         for _ in 0..<cupIndex { coordinator.perform(.down) }
         coordinator.perform(.select)
+    }
+
+    private func selectThreeCupEvents(_ coordinator: HostCoordinator) throws {
+        enterCupSetup(coordinator)
+        for index in 0..<3 {
+            if index > 0 { coordinator.perform(.down) }
+            coordinator.perform(.select)
+        }
+        try #require(coordinator.selectedCupGameIDs.count == 3)
     }
 
     @MainActor

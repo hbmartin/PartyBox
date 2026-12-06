@@ -728,7 +728,8 @@ final class ControllerCoordinator {
         let result = await cupHistoryStore.append(record)
         guard result.wasInserted else { return }
         if !personalCupHistory.contains(where: { $0.id == record.id }) {
-            personalCupHistory.insert(record, at: 0)
+            let index = personalCupHistory.firstIndex { $0.endedAt <= record.endedAt } ?? personalCupHistory.endIndex
+            personalCupHistory.insert(record, at: index)
         }
         if let error = result.persistenceErrorDescription {
             cupHistoryPersistenceError = "This Party Cup is available now but could not be saved: \(error)"

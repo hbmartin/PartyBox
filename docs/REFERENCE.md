@@ -22,6 +22,16 @@ From `PartyNet/Sources/PartyNet/Protocol/PartyNetConstants.swift`:
 Active paddle seats: **4** (arena edges, in order: bottom, top, left, right).
 Lives per player: **3**. Normal input rate: **~60 Hz** (16 ms).
 
+### Match and Party Cup results
+
+A controller can receive a match result live or on reconnect under the same admission that started
+the match. Reconnecting within the host's grace period keeps that admission. Leaving the party or
+letting the grace period expire ends it. After rejoining, the controller can receive results for
+matches it participates in from the start.
+
+Party Cup points and the final Cup result follow the same controller's Cup entry across admissions.
+The controller can leave and rejoin between events and keep the points it already earned.
+
 ### Host controls
 
 | Action | Apple TV (Siri Remote) | Mac (keyboard) | Any phone |

@@ -1411,7 +1411,18 @@ final class HostCoordinator {
             let cue = delivery.cues.removeFirst()
             if now < cue.expiresAt { return cue.presentation }
         }
-        return delivery.replayResults.isEmpty ? nil : delivery.replayResults.removeFirst()
+        while !delivery.replayResults.isEmpty {
+            let replay = delivery.replayResults.removeFirst()
+            switch replay {
+            case .matchCompleted(let record), .matchDrawn(let record):
+                if records.historyRecords.contains(where: { $0.id == record.id }) { return replay }
+            case .cupCompleted(let record):
+                if records.cupRecords.contains(where: { $0.id == record.id }) { return replay }
+            default:
+                break
+            }
+        }
+        return nil
     }
 
     private func drainControllerDelivery(for controllerID: ControllerID, deliveryID: UUID, generation: UUID) async {
