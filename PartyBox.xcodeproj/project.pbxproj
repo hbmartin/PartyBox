@@ -371,6 +371,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				24B1CA0230486B0000592BFF /* XCLocalSwiftPackageReference "PartyNet" */,
+				24B1CA0D30486B0000592BFF /* XCLocalSwiftPackageReference "PartyKit" */,
 				7ED65A9A95314256867C6475 /* XCRemoteSwiftPackageReference "sentry-apple-binaries" */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -1028,6 +1029,10 @@
 		24B1CA0230486B0000592BFF /* XCLocalSwiftPackageReference "PartyNet" */ = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = PartyNet;
+		};
+		24B1CA0D30486B0000592BFF /* XCLocalSwiftPackageReference "PartyKit" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = PartyKit;
 		};
 /* End XCLocalSwiftPackageReference section */
 

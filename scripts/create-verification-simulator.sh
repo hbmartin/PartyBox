@@ -41,7 +41,7 @@ deployment_floor() {
             else "Cannot resolve \($setting) for \($target) (\($context)).\n" | halt_error(1) end;
         INDEX(.[]; .target) as $settings
         | [($targets | split("\n")[]) as $target | $settings[$target].buildSettings[$setting] | version($target)]
-        + [select($package != "") | $package | version("PartyNet")]
+        + [select($package != "") | $package | version("PartyKit")]
         | max_by((split(".") | map(tonumber)) + [0, 0] | .[:3])
     ' <<< "$settings"
 }
@@ -85,10 +85,10 @@ prepare_verification_platform() {
         targets="$(verification_test_targets "$root" "$target" "$profile")" || return 1
         package_floor=""
         if [[ $platform == tvOS && ( $profile == normal || $profile == all || $profile == create ) ]]; then
-            # Normal also runs PartyGamesTests using the separate PartyNet-Package scheme.
-            if ! package_floor="$(swift package --package-path "$root/PartyNet" dump-package \
+            # Normal also runs PartyGamesTests using the separate PartyKit-Package scheme.
+            if ! package_floor="$(swift package --package-path "$root/PartyKit" dump-package \
                 | jq -er 'first(.platforms[] | select(.platformName == "tvos") | .version) | strings | select(length > 0)')"; then
-                echo "Cannot resolve $setting for PartyNet (Debug, $debug_sdk)." >&2
+                echo "Cannot resolve $setting for PartyKit (Debug, $debug_sdk)." >&2
                 return 1
             fi
         fi

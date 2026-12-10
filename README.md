@@ -25,11 +25,11 @@ The [release guide](docs/RELEASE.md) covers TestFlight uploads and Sentry symbol
 | `PartyBox` | The host app | tvOS 26+ **and** macOS 26+ (one target, native on both) |
 | `PartyBox Controller` | PartyPad, the iPhone controller | iOS 27.0+, iPhone only, portrait |
 | `PartyNet` | Local Swift package | The shared transport, used by both apps |
-| `PartyGames` | Library target in `PartyNet/` | Game implementations and headless macOS tests, used by the host |
+| `PartyKit` | Local Swift package | `PartyBoxCore` (app protocol and models), `PartyGameRuntime`, and `PartyGames` (game implementations with headless tests), built on PartyNet |
 
 Building PartyPad requires Xcode with the **iOS 27.0 SDK or later**. Running its simulator tests
-also requires an iOS 27.0 or later runtime with an iPhone device type. The shared PartyNet package
-supports iOS, tvOS, and macOS 26.0 and can be built with Xcode 26.3 and Swift 6.2.
+also requires an iOS 27.0 or later runtime with an iPhone device type. The shared PartyNet and PartyKit
+packages support iOS, tvOS, and macOS 26.0 and can be built with Xcode 26.3 and Swift 6.2.
 
 ## How it works
 
@@ -43,7 +43,8 @@ state. Peer-to-peer/AWDL is deliberately disabled — everyone shares one real W
 ```
 PartyBox/              Host app (tvOS + macOS): Cup flow and SwiftUI screens
 PartyBox Controller/   PartyPad iPhone app: touch/motion controls, private cues, trophies
-PartyNet/              Shared protocol, transport, game runtime, and PartyGames package target
+PartyNet/              Shared transport and wire protocol, plus the fault rig and load tools
+PartyKit/              App protocol and models, game runtime, and the PartyGames library
 PartyFault/            Apache-2.0 generic Network.framework fault proxy library + CLI
 Config/                Info.plists (Bonjour service + Local Network usage strings)
 TestPlans/             Normal / ASan / TSan / Soak test plans for both apps
@@ -53,11 +54,12 @@ scripts/verify.sh      Automated build, test, sanitizer and soak suite
 ## Verification automation
 
 GitHub Actions runs Bash syntax checks, ShellCheck, the golden recording, distribution, and simulator selection tests,
-and JSON validation on Linux for pull requests and pushes to `main`. Changes under `PartyNet/` or to
-`.github/workflows/party-net-tests.yml` also run the Swift package tests on a hosted macOS runner,
-including gameplay, protocol policies, and the UDP queue limit. The hosted selection skips the
-`NetworkIntegrationTests` suite. On a development Mac, `scripts/verify.sh normal` runs the complete
-PartyNet package in Debug and Release, plus the Apple app and simulator tests.
+and JSON validation on Linux for pull requests and pushes to `main`. Changes under `PartyNet/`,
+`PartyKit/`, or to `.github/workflows/party-net-tests.yml` also run both packages' Swift tests on a
+hosted macOS runner, including gameplay, protocol policies, and the UDP queue limit. The hosted
+selection skips PartyNet's `NetworkIntegrationTests` suite. On a development Mac,
+`scripts/verify.sh normal` runs the complete PartyNet and PartyKit packages in Debug and Release,
+plus the Apple app and simulator tests.
 
 Verification selects the newest installed runtime that meets the deployment target and supports
 the required device family. Xcode can support a simulator runtime newer than its SDK. For example,
@@ -83,8 +85,8 @@ The soak, ASan, and TSan profiles remain manual. Run `scripts/verify.sh soak` wh
 fault-injection soak, or `scripts/verify.sh all` for the complete local acceptance suite. Load runs
 require both client transmission metrics and host-observed changing input for every controller; there
 is no scheduled soak job.
-The normal gate also runs the local package's `PartyGamesTests` on tvOS through Xcode's
-`PartyNet-Package` scheme because the app test-plan picker does not expose that package test target.
+The normal gate also runs PartyKit's `PartyGamesTests` on tvOS through Xcode's
+`PartyKit-Package` scheme because the app test-plan picker does not expose that package test target.
 
 For repeatable UDP loss in the PartyNet fault rig, set the seed with `partybox-fault serve --seed N`
 alongside the required `--ready-file` option. By default, all controllers share one packet counter
@@ -140,13 +142,13 @@ fixture_manifest() (
 )
 restore=(rsync -a --delete --ignore-times --exclude='.*' --exclude='*/' --include='*.json' --exclude='*')
 if root=$(git rev-parse --show-toplevel) &&
-    [[ -d "$root/PartyNet/Tests/PartyGamesTests/Fixtures" && -d "$root/PartyBoxTests/Fixtures" ]] &&
+    [[ -d "$root/PartyKit/Tests/PartyGamesTests/Fixtures" && -d "$root/PartyBoxTests/Fixtures" ]] &&
     [[ -f "$backup/games.manifest" && -f "$backup/host.manifest" ]] &&
     games_manifest=$(fixture_manifest "$backup/backup-games") &&
     host_manifest=$(fixture_manifest "$backup/backup-host") &&
     [[ "$games_manifest" == "$(<"$backup/games.manifest")" &&
        "$host_manifest" == "$(<"$backup/host.manifest")" ]]; then
-    "${restore[@]}" "$backup/backup-games/" "$root/PartyNet/Tests/PartyGamesTests/Fixtures/" &&
+    "${restore[@]}" "$backup/backup-games/" "$root/PartyKit/Tests/PartyGamesTests/Fixtures/" &&
     "${restore[@]}" "$backup/backup-host/" "$root/PartyBoxTests/Fixtures/"
 else
     echo 'Backup integrity could not be confirmed. Recover from Git or another verified copy.' >&2
