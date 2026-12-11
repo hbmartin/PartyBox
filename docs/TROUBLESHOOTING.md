@@ -48,7 +48,7 @@ network-paired, per [Apple TV pairing](../QUICKSTART.md#52-pair-the-apple-tv-wit
 The line you're looking for, emitted right after the listeners bind:
 
 ```
-PartyBox host ready on TCP 52408, UDP 52409
+Host ready on TCP 52408, UDP 52409
 ```
 
 - **You see it** → the host is up and bound. Discovery is the problem, not startup.
@@ -121,7 +121,7 @@ browser and connection. If mDNS over the infrastructure network doesn't work, no
 ### 9.6 "INCOMPATIBLE VERSION" in the host list
 
 The host row is orange, disabled, and labelled `INCOMPATIBLE VERSION`. The Bonjour TXT record's `v` field
-doesn't match `PartyNetConstants.protocolVersion` (currently `2`).
+doesn't match `PartyNetConstants.protocolVersion` (currently `5`).
 
 Cause: the phone and the host were built from different commits. Rebuild **both** apps from the same
 checkout and reinstall. If you're on TestFlight, ship a new controller build alongside your host update.
@@ -150,7 +150,7 @@ If Bonjour is broken on the venue's network and you can't fix it, a **Debug** bu
 bypass discovery entirely:
 
 1. Get the host's IP and TCP port from the log line in [§9.2](#92-read-the-hosts-own-log)
-   (`PartyBox host ready on TCP 52408, …`).
+   (`Host ready on TCP 52408, …`).
 2. Run the controller from Xcode with a launch argument
    (**Product ▸ Scheme ▸ Edit Scheme… ▸ Run ▸ Arguments**):
 
