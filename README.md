@@ -106,8 +106,9 @@ To switch back at the same loss rate, run
 Omitting `--loss-scope` keeps the current scope. On every `udp` command, omitted drop, delay,
 and jitter values default to zero and the reorder window defaults to one. Repeat any numeric
 settings you want to keep.
-`partybox-fault control --address HOST:PORT reset` clears every impairment and counter but keeps the
-seed, so a rig started with `--seed N` stays reproducible after a reset.
+`partybox-fault control --address HOST:PORT reset` clears every impairment and the cumulative counters
+but keeps the seed, so a rig started with `--seed N` stays reproducible after a reset. The active TCP
+and UDP connection counts still reflect live connections, so they can stay nonzero.
 Reapplying a profile restarts its sequences and preserves cumulative metrics. In per-controller mode,
 reconnecting the same controller restarts only its sequence. Loss and jitter now use independent
 random draws, so changing jitter preserves which packets drop. Earlier recordings that enabled jitter

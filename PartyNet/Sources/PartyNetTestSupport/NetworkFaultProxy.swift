@@ -151,8 +151,9 @@ public actor NetworkFaultProxy {
         reorderQueues.removeAll()
     }
 
-    /// Clears every impairment and the counters but keeps the seed, so a rig started with
-    /// `--seed N` stays reproducible after a reset.
+    /// Clears every impairment and the cumulative counters but keeps the seed, so a rig started
+    /// with `--seed N` stays reproducible after a reset. Active connection and session counts are
+    /// rebuilt from live state.
     public func reset() {
         setProfile(FaultRigProfile(seed: profile.seed))
         let activeTCPHandlers = metrics.activeTCPHandlers
