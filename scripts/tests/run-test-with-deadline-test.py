@@ -1,5 +1,6 @@
 """Exercise the test watchdog on macOS and Linux."""
 
+import importlib.util
 import os
 from pathlib import Path
 import select
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 
 WATCHDOG = Path(__file__).resolve().parents[1] / "run-test-with-deadline.py"
@@ -79,20 +81,14 @@ signal.signal(signal.SIGTERM, stop)
 print(f"test started {os.getpid()}", flush=True)
 time.sleep(60)
 """
-FLOOD_DURING_TERMINATION = """
+FLOOD_AND_IGNORE_TERMINATION = """
 import os
 import signal
-import time
 
-def stop(_signum, _frame):
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    for _ in range(32):
-        os.write(1, b"x" * 65536)
-    time.sleep(60)
-
-signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
 print(f"test started {os.getpid()}", flush=True)
-time.sleep(60)
+while True:
+    os.write(1, b"x" * 65536)
 """
 PRINT_LONG_LOG = """
 for line in range(3000):
@@ -100,6 +96,23 @@ for line in range(3000):
 print("FINAL SUMMARY", flush=True)
 """
 SCAN_WARNING = "could not list session processes"
+SIGNAL_AT_FLUSH = """
+import os
+import runpy
+import signal
+import sys
+
+module = runpy.run_path(sys.argv[1])
+output = module["TestOutput"]
+finish_logs = output.finish_logs
+
+def interrupt(self, interrupted):
+    os.kill(os.getpid(), signal.SIGTERM)
+    finish_logs(self, interrupted)
+
+output.finish_logs = interrupt
+sys.exit(module["run"]("probe", int(sys.argv[2]), sys.argv[3:]))
+"""
 
 
 def watchdog(seconds, *command):
@@ -199,11 +212,12 @@ class WatchdogTests(unittest.TestCase):
                 self.assert_stopped(child)
 
     def test_stalled_log_reader_does_not_prevent_kill(self):
-        proc = self.start_watchdog(2, sys.executable, "-c", FLOOD_DURING_TERMINATION)
+        proc = self.start_watchdog(2, sys.executable, "-c", FLOOD_AND_IGNORE_TERMINATION)
         child = self.track_process(int(self.read_line(proc, "test started ")[-1]))
         # Leave stdout open and unread until both processes have stopped.
-        self.assertEqual(proc.wait(timeout=10), 124)
-        self.assert_stopped(child)
+        self.read_line(proc, "probe exceeded its 2-second deadline", stream=proc.stderr)
+        self.assert_stopped(child, timeout=8)
+        self.assertEqual(proc.wait(timeout=7), 124)
         self.assertIn("x", proc.stdout.read())
 
     def test_late_exit_cannot_start_the_drain_window(self):
@@ -282,6 +296,22 @@ class WatchdogTests(unittest.TestCase):
             self.assertNotIn(SCAN_WARNING, stderr)
             self.assert_stopped(child)
 
+    def test_failed_first_scan_retries_after_command_exits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            attempted = Path(directory) / "attempted"
+            env = ps_shim(directory, f'if [ ! -e "{attempted}" ]; then\n'
+                          f'    : > "{attempted}"\n    exit 1\nfi\nexec "$PS" "$@"')
+            proc = self.start_watchdog(
+                10, sys.executable, "-c", LEAVE_HELPER_ON_TERMINAL, HANG_IN_SEPARATE_GROUP, "", "default",
+                env=env,
+            )
+            helper = self.track_process(int(self.read_line(proc, "command and helper ")[-1]))
+            _, stderr = proc.communicate(timeout=10)
+            self.assertEqual(proc.returncode, 3, stderr)
+            self.assertEqual(stderr.count(SCAN_WARNING), 1, stderr)
+            self.assertIn("left processes running; stopped them", stderr)
+            self.assert_stopped(helper)
+
     def test_scan_failure_keeps_stopping_groups_already_found(self):
         with tempfile.TemporaryDirectory() as directory:
             listed = Path(directory) / "listed"
@@ -291,16 +321,31 @@ class WatchdogTests(unittest.TestCase):
                 10, sys.executable, "-c", LEAVE_HELPER_ON_TERMINAL, HANG_IN_SEPARATE_GROUP, "", "ignore",
                 env=env,
             )
-            stdout, stderr = proc.communicate(timeout=20)
-            helper = next(
-                int(line.split()[-1]) for line in stdout.splitlines()
-                if line.startswith("command and helper ")
-            )
-            self.track_process(helper)
+            helper = self.track_process(int(self.read_line(proc, "command and helper ")[-1]))
+            _, stderr = proc.communicate(timeout=20)
             self.assertEqual(proc.returncode, 3, stderr)
             self.assertEqual(stderr.count(SCAN_WARNING), 1, stderr)
-            self.assertIn("probe exited with status 3 but left processes running; stopped them", stderr)
+            self.assertIn("left processes running; could not confirm they all stopped", stderr)
             self.assert_stopped(helper)
+
+    def test_final_scan_kills_newly_discovered_group(self):
+        spec = importlib.util.spec_from_file_location("partybox_watchdog", WATCHDOG)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        process = mock.Mock(pid=10)
+        process.poll.return_value = 3
+        output = mock.Mock()
+        # The last scan finishes after the confirmation deadline and discovers a new group.
+        clock = mock.Mock(monotonic=mock.Mock(side_effect=[0, 0, 5, 6.2]))
+        with mock.patch.object(module, "time", clock), \
+             mock.patch.object(module, "process_groups", side_effect=[{11}, {11}, {12}]), \
+             mock.patch.object(module, "signal_groups") as send:
+            self.assertEqual(module.stop_session(process, output, "probe"), (True, False))
+        self.assertEqual(send.call_args_list, [
+            mock.call({11}, signal.SIGTERM), mock.call({11}, signal.SIGKILL),
+            mock.call({12}, signal.SIGKILL),
+        ])
+        output.report.assert_called_once_with("probe: could not confirm termination of process groups 12")
 
     def test_signal_during_cleanup_keeps_timeout(self):
         proc = self.start_watchdog(
@@ -314,14 +359,35 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 124, stderr)
         self.assert_stopped(child)
 
+    def test_signal_at_final_flush_overrides_only_the_command_status(self):
+        for seconds, command, status, diagnostic in (
+            (10, "raise SystemExit(7)", 143, "probe interrupted by signal"),
+            (1, SLEEP, 124, "probe exceeded its 1-second deadline"),
+        ):
+            with self.subTest(status=status):
+                result = subprocess.run(
+                    [sys.executable, "-c", SIGNAL_AT_FLUSH, str(WATCHDOG), str(seconds),
+                     sys.executable, "-c", command],
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertIn(diagnostic, result.stderr)
+
     def test_slow_log_reader_keeps_entire_log(self):
         proc = self.start_watchdog(30, sys.executable, "-c", PRINT_LONG_LOG)
         stdout = proc.stdout.fileno()
         chunks = []
-        while chunk := os.read(stdout, 1024):
+        deadline = time.monotonic() + 12
+        while True:
+            remaining = deadline - time.monotonic()
+            self.assertGreater(remaining, 0, "slow log reader timed out before EOF")
+            self.assertTrue(select.select([stdout], [], [], remaining)[0], "slow log reader timed out before EOF")
+            chunk = os.read(stdout, 1024)
+            if not chunk:
+                break
             chunks.append(chunk)
             time.sleep(0.02)
-        self.assertEqual(proc.wait(timeout=10), 0, proc.stderr.read())
+        self.assertEqual(proc.wait(timeout=max(0, deadline - time.monotonic())), 0, proc.stderr.read())
         lines = b"".join(chunks).decode().splitlines()
         self.assertEqual(lines[-1], "FINAL SUMMARY")
         self.assertEqual(len(lines), 3001)
@@ -357,8 +423,8 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(len(lines), 5002)
         self.assertLess(elapsed, 6, "the test blocked on its output until it was killed")
 
-    def assert_stopped(self, pid):
-        check_deadline = time.monotonic() + 2
+    def assert_stopped(self, pid, timeout=2):
+        check_deadline = time.monotonic() + timeout
         while is_running(pid) and time.monotonic() < check_deadline:
             time.sleep(0.05)
         self.assertFalse(is_running(pid), "test child survived watchdog shutdown")
