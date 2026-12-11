@@ -3190,39 +3190,44 @@ struct PartyBoxTests {
                 await coordinator.start()
                 let port = try #require(coordinator.host.port)
                 await captain.connect(host: "127.0.0.1", port: port)
-                try await waitUntil(timeout: .seconds(5)) {
-                    coordinator.connectedHumanCount == 1 && coordinator.readyBotClientCountForTesting == 1
-                }
-                enterCupSetup(coordinator)
-                for index in 0..<3 {
-                    coordinator.perform(.select)
-                    if index < 2 { coordinator.perform(.down) }
-                }
-                while coordinator.cupSetupSelection < coordinator.cupSetupItems.count - 1 {
-                    coordinator.perform(.down)
-                }
-                coordinator.perform(.select)
-                #expect(coordinator.phase == .playing)
-                #expect(coordinator.botParticipantCountForTesting == 1)
-
                 let captainID = try #require(captain.player?.id)
+                try await waitUntil(timeout: .seconds(5)) {
+                    coordinator.captainID == captainID
+                        && coordinator.connectedHumanCount == 1
+                        && coordinator.activeBotCount == 1
+                        && coordinator.readyBotClientCountForTesting == 1
+                }
+                try selectThreeCupEvents(coordinator)
+                let startIndex = coordinator.cupSetupItems.count - 1
+                try #require(coordinator.cupSetupSelection <= startIndex)
+                for _ in coordinator.cupSetupSelection..<startIndex { coordinator.perform(.down) }
+                coordinator.perform(.select)
+                try #require(coordinator.phase == .playing)
+                try #require(coordinator.botParticipantCountForTesting == 1)
+
                 await coordinator.finishCurrentMatchForTesting(.init(
                     title: "DONE", subtitle: "", winner: captainID,
                     playerOutcomes: [.init(playerID: captainID, outcome: .won)], metrics: []
                 ))
-                if case .cupStandings = coordinator.phase {} else { Issue.record("Expected cup standings") }
+                guard case .cupStandings = coordinator.phase else {
+                    Issue.record("Expected cup standings after the first event")
+                    return
+                }
                 let bot = try #require(coordinator.botClientsForTesting.first)
                 let botID = bot.controllerID
-                #expect(coordinator.cupParticipants.contains { $0.controllerID == botID })
+                let firstEventStanding = try #require(coordinator.cupLeaderboard.first { $0.controllerID == botID })
                 bot.configureFixture(state: .reconnecting("Transport interrupted"), player: nil)
-                #expect(coordinator.host.players.contains {
+                try #require(coordinator.host.players.contains {
                     $0.kind == .bot && $0.isConnected && coordinator.host.controllerID(for: $0.id) == botID
                 })
 
                 coordinator.perform(.select)
-                #expect(coordinator.phase == .playing)
+                try #require(coordinator.phase == .playing)
+                #expect(coordinator.cupEventIndex == 1)
                 #expect(coordinator.botParticipantCountForTesting == 0)
-                #expect(coordinator.cupParticipants.contains { $0.controllerID == botID })
+                let nextEventStanding = try #require(coordinator.cupLeaderboard.first { $0.controllerID == botID })
+                #expect(nextEventStanding.points == firstEventStanding.points)
+                #expect(nextEventStanding.eventWins == firstEventStanding.eventWins)
             }
         }
     }
