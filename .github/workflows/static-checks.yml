@@ -38,6 +38,9 @@ jobs:
       - name: Test simulator selection
         run: bash scripts/tests/simulator-selection-test.sh
 
+      - name: Test verification watchdog
+        run: python3 scripts/tests/run-test-with-deadline-test.py
+
       - name: Validate JSON configuration and test plans
         run: |
           while IFS= read -r -d '' document; do

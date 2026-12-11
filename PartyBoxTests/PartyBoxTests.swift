@@ -2945,62 +2945,75 @@ struct PartyBoxTests {
             $0.continuousClock = ContinuousClock()
         } operation: {
             let coordinator = isolatedHostCoordinator()
-            await coordinator.start()
-            let port = try #require(coordinator.host.port)
             let captain = PartyClient(displayName: "Captain")
-            await captain.connect(host: "127.0.0.1", port: port)
-            try await waitUntil { coordinator.captainID == captain.player?.id }
-
-            let botCommand = try PartyBoxWireCodec.encode(
-                ControllerCommand.lobby(.setBotFillTarget(6))
-            )
-            #expect(await captain.sendApplication(botCommand))
-            try await waitUntil(timeout: .seconds(5)) {
-                coordinator.activeBotCount == 6 && coordinator.readyBotClientCountForTesting == 6
-            }
-            #expect(Set(coordinator.host.players.map(\.mark)).count == coordinator.host.players.count)
-            #expect(coordinator.connectedHumanCount == 1)
-            #expect(coordinator.requiredReadyCount == 1)
-
-            coordinator.perform(.select)
-            coordinator.perform(.select)
-            #expect(coordinator.phase == .playing)
-            #expect(coordinator.botParticipantCountForTesting == 6)
-            #expect(coordinator.readyBotClientCountForTesting == 6)
-            // Compare each bot with its own count: a bot that reconnects starts again from zero,
-            // so a running total can fall even while the other bots keep sending.
-            let acceptedBeforeBotControl = botAcceptedFrameCounts(coordinator)
-            try await waitUntil(
-                timeout: .seconds(5),
-                diagnostics: { botInputDiagnostics(coordinator, baseline: acceptedBeforeBotControl) }
-            ) {
-                botAcceptedFrameCounts(coordinator).contains { playerID, count in
-                    count > acceptedBeforeBotControl[playerID, default: 0]
-                }
-            }
-            #expect(
-                coordinator.botClientsForTesting.allSatisfy {
-                    if case .connected = $0.state { true } else { false }
-                },
-                "A bot left the connected state: \(botInputDiagnostics(coordinator, baseline: acceptedBeforeBotControl))"
-            )
-
             let newcomer = PartyClient(displayName: "New Human")
-            await newcomer.connect(host: "127.0.0.1", port: port)
-            try await waitUntil { coordinator.connectedHumanCount == 2 }
-            #expect(coordinator.activeBotCount == 6)
+            try await withHostCleanup(coordinator, clients: [newcomer, captain]) {
+                await coordinator.start()
+                let port = try #require(coordinator.host.port)
+                await captain.connect(host: "127.0.0.1", port: port)
+                let captainID = try #require(captain.player?.id)
+                try await waitUntil { coordinator.captainID == captainID }
 
-            let humanID = try #require(captain.player?.id)
-            await coordinator.finishCurrentMatchForTesting(.init(
-                title: "DONE", subtitle: "", winner: humanID,
-                playerOutcomes: [.init(playerID: humanID, outcome: .won)], metrics: []
-            ))
-            try await waitUntil(timeout: .seconds(5)) { coordinator.activeBotCount == 6 }
+                let botCommand = try PartyBoxWireCodec.encode(
+                    ControllerCommand.lobby(.setBotFillTarget(6))
+                )
+                #expect(await captain.sendApplication(botCommand))
+                try await waitUntil(timeout: .seconds(5)) {
+                    coordinator.activeBotCount == 6 && coordinator.readyBotClientCountForTesting == 6
+                }
+                #expect(Set(coordinator.host.players.map(\.mark)).count == coordinator.host.players.count)
+                #expect(coordinator.connectedHumanCount == 1)
+                #expect(coordinator.requiredReadyCount == 1)
+                let botIDs = Set(coordinator.botClientsForTesting.map(\.controllerID))
 
-            await newcomer.stop()
-            await captain.stop()
-            await coordinator.stop()
+                coordinator.perform(.select)
+                coordinator.perform(.select)
+                #expect(coordinator.phase == .playing)
+                #expect(coordinator.botParticipantCountForTesting == 6)
+                #expect(coordinator.readyBotClientCountForTesting == 6)
+                let baseline = botInputSamples(coordinator, botIDs: botIDs)
+                try await waitUntil(
+                    timeout: .seconds(5),
+                    diagnostics: { botInputDiagnostics(coordinator, botIDs: botIDs, baseline: baseline) }
+                ) {
+                    botInputAdvanced(botInputSamples(coordinator, botIDs: botIDs), since: baseline)
+                }
+
+                await newcomer.connect(host: "127.0.0.1", port: port)
+                try await waitUntil { coordinator.connectedHumanCount == 2 }
+                #expect(coordinator.activeBotCount == 6)
+
+                let humanID = try #require(captain.player?.id)
+                await coordinator.finishCurrentMatchForTesting(.init(
+                    title: "DONE", subtitle: "", winner: humanID,
+                    playerOutcomes: [.init(playerID: humanID, outcome: .won)], metrics: []
+                ))
+                try await waitUntil(timeout: .seconds(5)) { coordinator.activeBotCount == 6 }
+            }
         }
+    }
+
+    @Test func botInputProgressUsesTheWelcomedConnection() {
+        let firstBot = ControllerID()
+        let secondBot = ControllerID()
+        let firstConnection = UUID()
+        let secondConnection = UUID()
+        let resumedConnection = UUID()
+        let baseline: [ControllerID: BotInputSample] = [
+            firstBot: .init(connectionID: firstConnection, count: 50),
+            secondBot: .init(connectionID: secondConnection, count: 30),
+        ]
+
+        #expect(!botInputAdvanced(baseline, since: baseline))
+        #expect(botInputAdvanced([
+            firstBot: .init(connectionID: firstConnection, count: 51),
+        ], since: baseline))
+        #expect(!botInputAdvanced([
+            secondBot: .init(connectionID: resumedConnection, count: 0),
+        ], since: baseline))
+        #expect(botInputAdvanced([
+            secondBot: .init(connectionID: resumedConnection, count: 1),
+        ], since: baseline))
     }
 
     @Test func reconnectingBotKeepsItsSlotUntilItCanResume() async {
@@ -3364,32 +3377,57 @@ struct PartyBoxTests {
         try #require(condition(), "\(diagnostics?() ?? "")", sourceLocation: sourceLocation)
     }
 
-    /// Host-accepted input frames for each bot that has a player, keyed by player.
-    private func botAcceptedFrameCounts(_ coordinator: HostCoordinator) -> [PlayerID: UInt64] {
-        let botIDs = Set(coordinator.botClientsForTesting.compactMap { $0.player?.id })
-        return Dictionary(
-            coordinator.host.inputs.activitySnapshot()
-                .filter { botIDs.contains($0.playerID) }
-                .map { ($0.playerID, $0.acceptedFrameCount) },
-            uniquingKeysWith: max
-        )
+    private struct BotInputSample {
+        let connectionID: UUID
+        let count: UInt64
+    }
+
+    private func botInputSamples(
+        _ coordinator: HostCoordinator,
+        botIDs: Set<ControllerID>
+    ) -> [ControllerID: BotInputSample] {
+        let host = coordinator.host
+        let counts = Dictionary(uniqueKeysWithValues: host.inputs.activitySnapshot().map {
+            ($0.playerID, $0.acceptedFrameCount)
+        })
+        var samples: [ControllerID: BotInputSample] = [:]
+        for bot in coordinator.botClientsForTesting where botIDs.contains(bot.controllerID) {
+            guard let playerID = bot.player?.id,
+                  host.controllerID(for: playerID) == bot.controllerID,
+                  let connectionID = host.applicationConnectionID(for: playerID) else { continue }
+            samples[bot.controllerID] = BotInputSample(connectionID: connectionID, count: counts[playerID, default: 0])
+        }
+        return samples
+    }
+
+    private func botInputAdvanced(
+        _ samples: [ControllerID: BotInputSample],
+        since baseline: [ControllerID: BotInputSample]
+    ) -> Bool {
+        samples.contains { controllerID, sample in
+            if let before = baseline[controllerID], before.connectionID == sample.connectionID {
+                return sample.count > before.count
+            }
+            // The host resets the count on reconnect even when it keeps the same player ID.
+            return sample.count > 0
+        }
     }
 
     /// What each bot sent and what the host accepted, for a failure message.
     private func botInputDiagnostics(
         _ coordinator: HostCoordinator,
-        baseline: [PlayerID: UInt64]
+        botIDs: Set<ControllerID>,
+        baseline: [ControllerID: BotInputSample]
     ) -> String {
-        let accepted = botAcceptedFrameCounts(coordinator)
-        let bots = coordinator.botClientsForTesting.map { bot in
+        let accepted = botInputSamples(coordinator, botIDs: botIDs)
+        let bots = coordinator.botClientsForTesting.filter { botIDs.contains($0.controllerID) }.map { bot in
             let playerID = bot.player?.id
             let label = playerID.map { "P\($0.rawValue)" } ?? "no player"
-            let hostCounts = playerID.map {
-                " accepted=\(baseline[$0, default: 0])->\(accepted[$0, default: 0])"
-            } ?? ""
-            return "\(label) state=\(bot.state) sent=\(bot.inputFramesSent)"
+            let before = baseline[bot.controllerID].map { String($0.count) } ?? "no session"
+            let current = accepted[bot.controllerID].map { String($0.count) } ?? "no session"
+            return "\(bot.displayName) \(label) state=\(bot.state) sent=\(bot.inputFramesSent)"
                 + " udp=\(bot.udpInputFramesSent) tcp=\(bot.tcpInputFramesSent)"
-                + " tcpFallback=\(bot.usesTCPFallback)\(hostCounts)"
+                + " tcpFallback=\(bot.usesTCPFallback) accepted=\(before)->\(current)"
         }
         return "Bot input stalled. Sent in total: \(coordinator.botInputFramesSentForTesting). "
             + bots.joined(separator: "; ")

@@ -4,6 +4,11 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly ROOT_DIR
 readonly PROFILE="${1:-normal}"
+readonly PARTYNET_TEST_TIMEOUT_SECONDS="${PARTYBOX_PARTYNET_TEST_TIMEOUT_SECONDS-600}"
+if [[ ! $PARTYNET_TEST_TIMEOUT_SECONDS =~ ^0*[1-9][0-9]*$ ]]; then
+    echo "PARTYBOX_PARTYNET_TEST_TIMEOUT_SECONDS must be a positive integer" >&2
+    exit 2
+fi
 TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 readonly TIMESTAMP
 ARTIFACT_DIR="${PARTYBOX_ARTIFACT_DIR:-$ROOT_DIR/.verification/$TIMESTAMP}"
@@ -23,7 +28,7 @@ FAULT_READY=""
 FAULT_ADDRESS=""
 CONTROL_ADDRESS=""
 
-for tool in jq plutil swift xcodebuild xcrun; do
+for tool in jq plutil ps python3 swift xcodebuild xcrun; do
     command -v "$tool" >/dev/null 2>&1 || {
         echo "Required tool not found: $tool" >&2
         exit 1
@@ -69,6 +74,13 @@ run_logged() {
     shift
     echo "==> $label"
     "$@" 2>&1 | tee "$ARTIFACT_DIR/$label.log"
+}
+
+run_partynet_tests() {
+    local label=$1
+    shift
+    run_logged "$label" python3 "$ROOT_DIR/scripts/run-test-with-deadline.py" \
+        "$label" "$PARTYNET_TEST_TIMEOUT_SECONDS" swift test --package-path "$ROOT_DIR/PartyNet" "$@"
 }
 
 run_xcode() {
@@ -152,8 +164,8 @@ fault_control() {
 normal() {
     run_logged simulator-selection /bin/bash "$ROOT_DIR/scripts/tests/simulator-selection-test.sh"
     run_logged golden-recording-safety /bin/bash "$ROOT_DIR/scripts/tests/record-goldens-test.sh"
-    run_logged partynet-tests swift test --package-path "$ROOT_DIR/PartyNet"
-    run_logged partynet-release-tests swift test --package-path "$ROOT_DIR/PartyNet" -c release
+    run_partynet_tests partynet-tests
+    run_partynet_tests partynet-release-tests -c release
     run_logged partykit-tests swift test --package-path "$ROOT_DIR/PartyKit"
     run_logged partykit-release-tests swift test --package-path "$ROOT_DIR/PartyKit" -c release
     run_logged partyfault-tests swift test --package-path "$ROOT_DIR/PartyFault"
@@ -201,7 +213,7 @@ normal() {
 
 asan() {
     ensure_ios_destination
-    run_logged partynet-asan swift test --package-path "$ROOT_DIR/PartyNet" --sanitize address
+    run_partynet_tests partynet-asan --sanitize address
     run_logged partykit-asan swift test --package-path "$ROOT_DIR/PartyKit" --sanitize address
     run_xcode macos-asan -project "$PROJECT" -scheme PartyBox -testPlan PartyBox-ASan \
         -destination "${PARTYBOX_MACOS_DESTINATION:-platform=macOS}" \
@@ -213,7 +225,7 @@ asan() {
 
 tsan() {
     ensure_ios_destination
-    run_logged partynet-tsan swift test --package-path "$ROOT_DIR/PartyNet" --sanitize thread
+    run_partynet_tests partynet-tsan --sanitize thread
     run_logged partykit-tsan swift test --package-path "$ROOT_DIR/PartyKit" --sanitize thread
     run_xcode macos-tsan -project "$PROJECT" -scheme PartyBox -testPlan PartyBox-TSan \
         -destination "${PARTYBOX_MACOS_DESTINATION:-platform=macOS}" \
@@ -238,7 +250,7 @@ soak() {
         -resultBundlePath "$ARTIFACT_DIR/ios-soak.xcresult" test
 
     for iteration in $(seq 1 "$iterations"); do
-        run_logged "partynet-soak-$iteration" swift test --package-path "$ROOT_DIR/PartyNet"
+        run_partynet_tests "partynet-soak-$iteration"
         run_logged "partykit-soak-$iteration" swift test --package-path "$ROOT_DIR/PartyKit"
     done
     run_logged partyload-stable "$ROOT_DIR/PartyNet/.build/debug/partyload" \
@@ -267,9 +279,9 @@ soak() {
         --count 8 --hz 60 --seconds "$fault_seconds"
     fault_control metrics >"$ARTIFACT_DIR/fault-seeded-metrics.json"
 
-    run_logged partynet-tcp-cut swift test --package-path "$ROOT_DIR/PartyNet" \
+    run_partynet_tests partynet-tcp-cut \
         --filter 'TCPCutReconnectsToSameHostInstance'
-    run_logged partynet-host-restart swift test --package-path "$ROOT_DIR/PartyNet" \
+    run_partynet_tests partynet-host-restart \
         --filter 'upstreamRestartReturnsExistingControllerToPicker'
     fault_control metrics >"$ARTIFACT_DIR/fault-soak-metrics.json"
 }

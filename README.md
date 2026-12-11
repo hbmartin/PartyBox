@@ -53,13 +53,17 @@ scripts/verify.sh      Automated build, test, sanitizer and soak suite
 
 ## Verification automation
 
-GitHub Actions runs Bash syntax checks, ShellCheck, the golden recording, distribution, and simulator selection tests,
-and JSON validation on Linux for pull requests and pushes to `main`. Changes under `PartyNet/`,
-`PartyKit/`, or to `.github/workflows/party-net-tests.yml` also run both packages' Swift tests on a
+GitHub Actions runs Bash syntax checks, ShellCheck, the golden recording, distribution, simulator selection,
+and verification watchdog tests, and JSON validation on Linux for pull requests and pushes to `main`.
+Changes under `PartyNet/`, `PartyKit/`, or to `.github/workflows/party-net-tests.yml` also run both packages' Swift tests on a
 hosted macOS runner, including gameplay, protocol policies, and the UDP queue limit. The hosted
 selection skips PartyNet's `NetworkIntegrationTests` suite. On a development Mac,
 `scripts/verify.sh normal` runs the complete PartyNet and PartyKit packages in Debug and Release,
 plus the Apple app and simulator tests.
+
+Local verification uses Python 3 to give each PartyNet test command, including its build, a
+10-minute deadline. Set `PARTYBOX_PARTYNET_TEST_TIMEOUT_SECONDS` to a positive integer to override
+the deadline. A timeout stops the test processes, preserves the step log, and exits with status 124.
 
 Verification selects the newest installed runtime that meets the deployment target and supports
 the required device family. Xcode can support a simulator runtime newer than its SDK. For example,
@@ -106,9 +110,9 @@ To switch back at the same loss rate, run
 Omitting `--loss-scope` keeps the current scope. On every `udp` command, omitted drop, delay,
 and jitter values default to zero and the reorder window defaults to one. Repeat any numeric
 settings you want to keep.
-`partybox-fault control --address HOST:PORT reset` clears every impairment and the cumulative counters
-but keeps the seed, so a rig started with `--seed N` stays reproducible after a reset. The active TCP
-and UDP connection counts still reflect live connections, so they can stay nonzero.
+`partybox-fault control --address HOST:PORT reset` restores the default fault profile and clears
+cumulative counters while keeping the seed. Active TCP bridges, TCP handlers, and UDP sessions may
+still be counted after reset. Datagrams already scheduled for delayed forwarding keep their deadlines.
 Reapplying a profile restarts its sequences and preserves cumulative metrics. In per-controller mode,
 reconnecting the same controller restarts only its sequence. Loss and jitter now use independent
 random draws, so changing jitter preserves which packets drop. Earlier recordings that enabled jitter
