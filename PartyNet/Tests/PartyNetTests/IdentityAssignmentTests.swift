@@ -3,7 +3,7 @@ import Dependencies
 import Testing
 @testable import PartyNet
 
-@Suite("Host-owned player identity")
+@Suite("Host-owned player identity", .timeLimit(.minutes(1)))
 @MainActor
 struct IdentityAssignmentTests {
     private actor WelcomeFailure {

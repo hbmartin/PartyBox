@@ -178,11 +178,13 @@ final class PartyBoxUITests: XCTestCase {
         defer { app.terminate() }
         let prepare = element("host.history.diagnostics.prepare", in: app)
         XCTAssertTrue(prepare.waitForExistence(timeout: 5))
-        for _ in 0..<5 {
-            if prepare.isHittable { break }
-            app.swipeUp()
-        }
-        XCTAssertTrue(prepare.isHittable)
+        // The button sits near the top of the history screen. On macOS a swipe aimed at the
+        // application has no hit point, so wait for the button instead of scrolling.
+        let hittable = expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: prepare)
+        XCTAssertEqual(
+            XCTWaiter.wait(for: [hittable], timeout: 5), .completed,
+            "Prepare Diagnostics never became hittable; app state \(app.state.rawValue)"
+        )
         prepare.click()
 
         let failure = element("host.history.diagnostics.error", in: app)
@@ -210,6 +212,15 @@ final class PartyBoxUITests: XCTestCase {
         }
         app.launchArguments += additional
         app.launch()
+        // See ACTIVATION_FAILURE.md: the app sometimes launches without coming to the front.
+        // Allow one activation, then fail with the state rather than a missing hit point later.
+        if !app.wait(for: .runningForeground, timeout: 10) {
+            app.activate()
+            XCTAssertTrue(
+                app.wait(for: .runningForeground, timeout: 10),
+                "The app did not reach the foreground after launch and one activation; state \(app.state.rawValue)"
+            )
+        }
         return app
     }
 
