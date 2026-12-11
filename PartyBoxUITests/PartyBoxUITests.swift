@@ -212,15 +212,28 @@ final class PartyBoxUITests: XCTestCase {
         }
         app.launchArguments += additional
         app.launch()
-        // See ACTIVATION_FAILURE.md: the app sometimes launches without coming to the front.
-        // Allow one activation, then fail with the state rather than a missing hit point later.
-        if !app.wait(for: .runningForeground, timeout: 10) {
-            app.activate()
-            XCTAssertTrue(
-                app.wait(for: .runningForeground, timeout: 10),
-                "The app did not reach the foreground after launch and one activation; state \(app.state.rawValue)"
-            )
+        if app.wait(for: .runningForeground, timeout: 10) { return app }
+
+        // activate() also launches a stopped app. Only retry when the original process is still running.
+        let state = app.state
+        switch state {
+        case .runningForeground:
+            return app
+        case .runningBackground:
+            break
+#if os(tvOS)
+        case .runningBackgroundSuspended:
+            break
+#endif
+        default:
+            XCTFail("The app did not stay running after launch (state \(state))")
+            return app
         }
+        app.activate()
+        XCTAssertTrue(
+            app.wait(for: .runningForeground, timeout: 10),
+            "The app did not reach the foreground after activation (state \(app.state))"
+        )
         return app
     }
 
