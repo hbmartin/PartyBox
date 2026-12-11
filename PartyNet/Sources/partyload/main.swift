@@ -23,12 +23,15 @@ private enum ExpectedInputTransport: String {
 }
 
 private struct LoadConfiguration {
+    static let defaultServiceType = "_partybox._tcp"
+
     var count = PartyNetConstants.maximumControllers
     var frequency = 60
     var seconds = 30
     var address: String?
     var controlAddress: String?
     var hostName: String?
+    var serviceType = LoadConfiguration.defaultServiceType
     var expectedInputTransport = ExpectedInputTransport.any
 
     init(arguments: [String]) throws {
@@ -45,6 +48,7 @@ private struct LoadConfiguration {
             case "--address": address = value
             case "--control-address": controlAddress = value
             case "--host": hostName = value
+            case "--service-type": serviceType = value
             case "--expect-transport":
                 guard let expected = ExpectedInputTransport(rawValue: value) else {
                     throw LoadError.invalidExpectedTransport(value)
@@ -98,7 +102,7 @@ private enum LoadError: Error, LocalizedError {
 
     static let usage = """
         partyload --address HOST:PORT [--control-address HOST:PORT] [--count \(PartyNetConstants.maximumControllers)] [--hz 60] [--seconds 30] [--expect-transport any|udp|fallback]
-        partyload --host BONJOUR-NAME [--count \(PartyNetConstants.maximumControllers)] [--hz 60] [--seconds 30] [--expect-transport any|udp|fallback]
+        partyload --host BONJOUR-NAME [--service-type \(LoadConfiguration.defaultServiceType)] [--count \(PartyNetConstants.maximumControllers)] [--hz 60] [--seconds 30] [--expect-transport any|udp|fallback]
     """
 }
 
@@ -126,7 +130,8 @@ private struct PartyLoad {
             PartyClient(
                 controllerID: loadControllerID(index: $0),
                 displayName: "Load \($0)",
-                inputSendInterval: interval
+                inputSendInterval: interval,
+                bonjourServiceType: configuration.serviceType
             )
         }
 

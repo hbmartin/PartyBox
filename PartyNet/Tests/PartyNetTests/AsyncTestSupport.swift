@@ -1,6 +1,9 @@
 import Foundation
 import Testing
 
+/// A service type that only these tests advertise and browse for.
+let testBonjourServiceType = "_partynet-test._tcp"
+
 actor NthCallGate {
   private let blockedCall: Int
   private var callCount = 0

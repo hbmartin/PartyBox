@@ -17,7 +17,7 @@ public enum HostEvent: Sendable {
 @Observable
 public final class PartyHost {
     public private(set) var players: [PlayerInfo] = []
-    public private(set) var hostName = "PartyBox"
+    public private(set) var hostName = ""
     public private(set) var hostInstanceID = UUID()
     public private(set) var port: UInt16?
     public private(set) var errorMessage: String?
@@ -86,6 +86,7 @@ public final class PartyHost {
     private let reconnectGrace: Duration
     private let renameProcessingInterval: Duration
     private let transportFactory: @Sendable (InputStore) -> HostTransport
+    private var configuration = PartyHostConfiguration()
     private var transport: HostTransport?
     private var transportTask: Task<Void, Never>?
     private var broadcastTasks: [UUID: Task<Void, Never>] = [:]
@@ -137,7 +138,7 @@ public final class PartyHost {
     @discardableResult
     public func start(
         hostName: String,
-        advertise: Bool = true,
+        configuration: PartyHostConfiguration = PartyHostConfiguration(),
         hostInstanceID suppliedHostInstanceID: UUID? = nil
     ) async throws -> UInt16 {
         lifecycleGeneration &+= 1
@@ -146,6 +147,7 @@ public final class PartyHost {
         await previousTransport?.stop()
         guard lifecycleGeneration == generation else { throw PartyNetTransportError.stopped }
         self.hostName = hostName
+        self.configuration = configuration
         let hostInstanceID = suppliedHostInstanceID ?? UUID()
         self.hostInstanceID = hostInstanceID
         errorMessage = nil
@@ -170,7 +172,7 @@ public final class PartyHost {
             let port = try await transport.start(
                 hostName: hostName,
                 hostInstanceID: hostInstanceID,
-                advertise: advertise
+                bonjourServiceType: configuration.bonjourServiceType
             )
             guard lifecycleGeneration == generation, self.transport === transport else {
                 await transport.stop()
@@ -1070,7 +1072,7 @@ public final class PartyHost {
         PlayerInfo(
             id: session.playerID,
             displayName: session.displayName,
-            colorHex: PlayerPalette.color(for: session.playerID),
+            colorHex: configuration.playerColorHex(session.playerID),
             isConnected: connected,
             mark: session.mark,
             kind: session.kind

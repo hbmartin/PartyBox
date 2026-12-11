@@ -29,7 +29,7 @@ To also see the address and port it resolves to:
 dns-sd -L "Living-Room's PartyBox" _partybox._tcp local.
 ```
 
-The TXT record shown there carries `v=2` (protocol version) and `id=<uuid>` (this host launch's instance).
+The TXT record shown there carries `v=5` (protocol version) and `id=<uuid>` (this host launch's instance).
 
 ### 9.2 Read the host's own log
 

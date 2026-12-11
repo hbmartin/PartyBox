@@ -8,8 +8,7 @@ From `PartyNet/Sources/PartyNet/Protocol/PartyNetConstants.swift`:
 
 | Constant | Value | Meaning |
 |---|---|---|
-| `serviceType` | `_partybox._tcp` | Bonjour service |
-| `protocolVersion` | `2` | Advertised as `v` in the TXT record |
+| `protocolVersion` | `5` | Advertised as `v` in the TXT record |
 | `maximumControllers` | `8` | Hard cap on connected phones |
 | `reconnectGrace` | 15 s | How long the host holds a seat after a drop |
 | `clientReconnectWindow` | 30 s | How long the phone keeps retrying |
@@ -18,6 +17,10 @@ From `PartyNet/Sources/PartyNet/Protocol/PartyNetConstants.swift`:
 | `udpIdleTimeout` | 5 s | UDP flow considered dead |
 | `tcpFallbackInterval` | 33 ms | Input rate once fallen back to TCP (~30 Hz) |
 | `pingInterval` / `pingTimeout` | 2 s / 6 s | Liveness probe on the control channel |
+
+PartyNet has no Bonjour service type of its own. The apps pass `PartyBoxNetwork.serviceType`
+(`_partybox._tcp`, in `PartyKit/Sources/PartyBoxCore/PartyBoxIdentity.swift`) to the host and
+the controller. It must match `NSBonjourServices` in both apps' Info.plist files.
 
 Active paddle seats: **4** (arena edges, in order: bottom, top, left, right).
 Lives per player: **3**. Normal input rate: **~60 Hz** (16 ms).
@@ -87,7 +90,7 @@ PartyPad controller (`PartyBox Controller` target):
 | `Could not start: …` | Host status | Listener failed — permissions or firewall |
 | `<name> joined` / `<name> left the party` | Host status | Roster changes |
 | `Waiting 15 seconds for <name>…` | Host status | Reconnect grace running |
-| `This PartyBox already has 8 controllers.` | Phone, **CAN'T JOIN** | Party is full |
+| `This host already has 8 controllers.` | Phone, **CAN'T JOIN** | Party is full |
 | `Controller version is incompatible with host protocol N.` | Phone, **CAN'T JOIN** | Rebuild both apps |
 | `This controller was replaced by another connection using the same identity.` | Phone, **CAN'T JOIN** | Same controller ID joined elsewhere |
 | `The host could not understand this controller.` | Phone, **CAN'T JOIN** | Malformed handshake |

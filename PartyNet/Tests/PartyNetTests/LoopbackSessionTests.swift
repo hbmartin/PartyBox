@@ -135,7 +135,7 @@ extension NetworkIntegrationTests {
 
     @Test func joinsRenamesStreamsInputAndLeaves() async throws {
       let host = PartyHost(reconnectGrace: .milliseconds(100))
-      let port = try await host.start(hostName: "Test Host", advertise: false)
+      let port = try await host.start(hostName: "Test Host")
       let client = PartyClient(
         controllerID: ControllerID(
           rawValue: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!),
@@ -166,7 +166,7 @@ extension NetworkIntegrationTests {
       } operation: {
         let host = hostWithLiveTransport()
         try await withAsyncCleanup {
-          let port = try await host.start(hostName: "Rename Host", advertise: false)
+          let port = try await host.start(hostName: "Rename Host")
           await client.connect(host: "127.0.0.1", port: port)
           try await waitUntil { host.players.first?.displayName == "Original" }
 
@@ -202,7 +202,7 @@ extension NetworkIntegrationTests {
 
     @Test func rejectsWrongProtocolVersion() async throws {
       let host = PartyHost()
-      let port = try await host.start(hostName: "Version Host", advertise: false)
+      let port = try await host.start(hostName: "Version Host")
       let transport = ClientTransport()
       let target = try DiscoveredHost(host: "127.0.0.1", port: port)
       let hello = Hello(protocolVersion: 999, controllerID: ControllerID(), displayName: "Old")
@@ -400,13 +400,13 @@ extension NetworkIntegrationTests {
       let host = PartyHost(reconnectGrace: .milliseconds(100))
       let client = PartyClient(displayName: "Restarter")
 
-      let firstPort = try await host.start(hostName: "First Lifecycle", advertise: false)
+      let firstPort = try await host.start(hostName: "First Lifecycle")
       await client.connect(host: "127.0.0.1", port: firstPort)
       try await waitUntil { host.players.count == 1 }
       await client.stop()
       await host.stop()
 
-      let secondPort = try await host.start(hostName: "Second Lifecycle", advertise: false)
+      let secondPort = try await host.start(hostName: "Second Lifecycle")
       await client.connect(host: "127.0.0.1", port: secondPort)
       try await waitUntil { host.players.count == 1 }
 
@@ -428,7 +428,7 @@ extension NetworkIntegrationTests {
         displayName: "Replacement",
         inputSendInterval: .milliseconds(5)
       )
-      let port = try await host.start(hostName: "Input Activity Host", advertise: false)
+      let port = try await host.start(hostName: "Input Activity Host")
 
       do {
         await original.connect(host: "127.0.0.1", port: port)
@@ -465,7 +465,7 @@ extension NetworkIntegrationTests {
 
     @Test func ninthControllerIsRejected() async throws {
       let host = PartyHost()
-      let port = try await host.start(hostName: "Capacity Host", advertise: false)
+      let port = try await host.start(hostName: "Capacity Host")
       var clients: [PartyClient] = []
       for index in 0..<PartyNetConstants.maximumControllers {
         let client = PartyClient(displayName: "Load \(index + 1)")
@@ -497,7 +497,7 @@ extension NetworkIntegrationTests {
 
     @Test func admitsEightConcurrentControllersWithUniqueSlots() async throws {
       let host = PartyHost()
-      let port = try await host.start(hostName: "Concurrent Capacity Host", advertise: false)
+      let port = try await host.start(hostName: "Concurrent Capacity Host")
       let clients = (0..<PartyNetConstants.maximumControllers).map {
         PartyClient(displayName: "Concurrent \($0 + 1)")
       }
@@ -517,7 +517,7 @@ extension NetworkIntegrationTests {
 
     @Test func propagatesOpaqueApplicationPayloadsAndPing() async throws {
       let host = PartyHost()
-      let port = try await host.start(hostName: "Propagation Host", advertise: false)
+      let port = try await host.start(hostName: "Propagation Host")
       let client = PartyClient(displayName: "Signals")
       let recorder = EventRecorder()
       let clientEvents = Task {
@@ -567,7 +567,7 @@ extension NetworkIntegrationTests {
       let hostEvents = Task {
         for await event in host.events { await recorder.record(event) }
       }
-      let port = try await host.start(hostName: "Nonblocking Events Host", advertise: false)
+      let port = try await host.start(hostName: "Nonblocking Events Host")
       let stalledClient = PartyClient(displayName: "Stalled Ping")
       let activeClient = PartyClient(displayName: "Active Sender")
       defer {
@@ -610,7 +610,7 @@ extension NetworkIntegrationTests {
           }
         )
       })
-      let port = try await host.start(hostName: "Queued Ping Host", advertise: false)
+      let port = try await host.start(hostName: "Queued Ping Host")
       do {
         let connection = ClientControlConnection(
           to: .hostPort(host: "127.0.0.1", port: try #require(.init(rawValue: port))),
@@ -658,8 +658,7 @@ extension NetworkIntegrationTests {
       }
       let port = try await transport.start(
         hostName: "Handler Capacity Host",
-        hostInstanceID: UUID(),
-        advertise: false
+        hostInstanceID: UUID()
       )
       let capacity = await transport.controlHandlerCapacityForTesting
       var heldConnections: [ClientControlConnection] = []
@@ -724,7 +723,7 @@ extension NetworkIntegrationTests {
           }
         )
       })
-      let port = try await host.start(hostName: "Nonblocking Welcome Host", advertise: false)
+      let port = try await host.start(hostName: "Nonblocking Welcome Host")
       let stalledClient = PartyClient(displayName: "Stalled Welcome")
       let activeClient = PartyClient(displayName: "Active Welcome")
       let stalledConnect = Task {
@@ -758,7 +757,7 @@ extension NetworkIntegrationTests {
 
     @Test func repeatedApplicationPayloadPreservesTheObservableControllerAxis() async throws {
       let host = PartyHost()
-      let port = try await host.start(hostName: "Paddle Reset Host", advertise: false)
+      let port = try await host.start(hostName: "Paddle Reset Host")
       let client = PartyClient(displayName: "Paddle")
       await client.connect(host: "127.0.0.1", port: port)
       let payload = Data("same presentation".utf8)
@@ -786,7 +785,7 @@ extension NetworkIntegrationTests {
         for await event in stream { await recorder.record(event) }
       }
       defer { eventTask.cancel() }
-      let port = try await host.start(hostName: "Expiry Event Host", advertise: false)
+      let port = try await host.start(hostName: "Expiry Event Host")
       let client = PartyClient(displayName: "Named Departure")
 
       await client.connect(host: "127.0.0.1", port: port)
@@ -800,10 +799,13 @@ extension NetworkIntegrationTests {
     }
 
     @Test func bonjourPublishesServiceNameVersionAndInstanceID() async throws {
-      let serviceName = "PartyBox Metadata \(UUID().uuidString.prefix(8))"
+      let serviceName = "PartyNet Metadata \(UUID().uuidString.prefix(8))"
       let host = PartyHost()
-      _ = try await host.start(hostName: serviceName, advertise: true)
-      let client = PartyClient(displayName: "Browser")
+      _ = try await host.start(
+        hostName: serviceName,
+        configuration: PartyHostConfiguration(bonjourServiceType: testBonjourServiceType)
+      )
+      let client = PartyClient(displayName: "Browser", bonjourServiceType: testBonjourServiceType)
       await client.startBrowsing()
 
       try await waitUntil(timeout: .seconds(8)) {
@@ -820,7 +822,7 @@ extension NetworkIntegrationTests {
 
     @Test func rapidInputUpdatesPreserveTheLatestValue() async throws {
       let host = PartyHost()
-      let port = try await host.start(hostName: "Ordered Input Host", advertise: false)
+      let port = try await host.start(hostName: "Ordered Input Host")
       let client = PartyClient(displayName: "Rapid Input", inputSendInterval: .milliseconds(1))
       await client.connect(host: "127.0.0.1", port: port)
 
@@ -836,7 +838,7 @@ extension NetworkIntegrationTests {
 
     @Test func duplicateIdentityReplacesConnectionAndKeepsPlayer() async throws {
       let host = PartyHost(reconnectGrace: .milliseconds(200))
-      let port = try await host.start(hostName: "Duplicate Host", advertise: false)
+      let port = try await host.start(hostName: "Duplicate Host")
       let controllerID = ControllerID(
         rawValue: UUID(uuidString: "11111111-2222-3333-4444-555555555555")!)
       let first = PartyClient(controllerID: controllerID, displayName: "First")
@@ -860,8 +862,8 @@ extension NetworkIntegrationTests {
     @Test func connectingToAnotherHostReplacesTheActiveSession() async throws {
       let firstHost = PartyHost(reconnectGrace: .milliseconds(100))
       let secondHost = PartyHost(reconnectGrace: .milliseconds(100))
-      let firstPort = try await firstHost.start(hostName: "First Host", advertise: false)
-      let secondPort = try await secondHost.start(hostName: "Second Host", advertise: false)
+      let firstPort = try await firstHost.start(hostName: "First Host")
+      let secondPort = try await secondHost.start(hostName: "Second Host")
       let client = PartyClient(displayName: "Mover")
       let firstHostPeer = PartyClient(displayName: "Old Host Peer")
 
@@ -885,7 +887,7 @@ extension NetworkIntegrationTests {
 
     @Test func foregroundRecoveryProbesLiveConnectionButHonorsExplicitDisconnect() async throws {
       let host = PartyHost()
-      let port = try await host.start(hostName: "Foreground Host", advertise: false)
+      let port = try await host.start(hostName: "Foreground Host")
       let client = PartyClient(displayName: "Foreground")
       await client.connect(host: "127.0.0.1", port: port)
 
@@ -916,8 +918,7 @@ extension NetworkIntegrationTests {
         weakHostTransport = transport
         _ = try await transport.start(
           hostName: "Transport Lifetime Host",
-          hostInstanceID: UUID(),
-          advertise: false
+          hostInstanceID: UUID()
         )
       }
       try await waitUntil { weakHostTransport == nil }
@@ -931,8 +932,7 @@ extension NetworkIntegrationTests {
         let stream = transport.eventStream(onOverflow: {})
         let port = try await transport.start(
           hostName: "Handshake Lifetime Host",
-          hostInstanceID: UUID(),
-          advertise: false
+          hostInstanceID: UUID()
         )
         let connection = ClientControlConnection(
           to: .hostPort(host: "127.0.0.1", port: try #require(.init(rawValue: port))),
@@ -954,7 +954,7 @@ extension NetworkIntegrationTests {
     @Test func activeClientTransportReleasesWithoutExplicitStop() async throws {
       weak var weakClientTransport: ClientTransport?
       do {
-        let transport = ClientTransport()
+        let transport = ClientTransport(bonjourServiceType: testBonjourServiceType)
         weakClientTransport = transport
         await transport.startBrowsing()
       }
@@ -966,7 +966,7 @@ extension NetworkIntegrationTests {
       do {
         let host = PartyHost()
         weakHost = host
-        _ = try await host.start(hostName: "Host Lifetime", advertise: false)
+        _ = try await host.start(hostName: "Host Lifetime")
       }
       try await waitUntil { weakHost == nil }
     }
@@ -974,7 +974,7 @@ extension NetworkIntegrationTests {
     @Test func activePartyClientReleasesWithoutExplicitStop() async throws {
       weak var weakClient: PartyClient?
       do {
-        let client = PartyClient(displayName: "Client Lifetime")
+        let client = PartyClient(displayName: "Client Lifetime", bonjourServiceType: testBonjourServiceType)
         weakClient = client
         await client.startBrowsing()
       }
@@ -1009,8 +1009,7 @@ extension NetworkIntegrationTests {
       let stream = transport.eventStream(onOverflow: {})
       let tcpPort = try await transport.start(
         hostName: "Acknowledgment Test Host",
-        hostInstanceID: UUID(),
-        advertise: false
+        hostInstanceID: UUID()
       )
       let controlConnection = ClientControlConnection(
         to: .hostPort(
@@ -1096,8 +1095,7 @@ extension NetworkIntegrationTests {
       let stream = transport.eventStream(onOverflow: {})
       let port = try await transport.start(
         hostName: "Write Failure Host",
-        hostInstanceID: UUID(),
-        advertise: false
+        hostInstanceID: UUID()
       )
       let connection = ClientControlConnection(
         to: .hostPort(host: "127.0.0.1", port: try #require(.init(rawValue: port))),
@@ -1152,7 +1150,7 @@ extension NetworkIntegrationTests {
           }
         )
       })
-      let port = try await host.start(hostName: "Broadcast Cancellation Host", advertise: false)
+      let port = try await host.start(hostName: "Broadcast Cancellation Host")
       let first = PartyClient(displayName: "First")
       let second = PartyClient(displayName: "Second")
       await first.connect(host: "127.0.0.1", port: port)
@@ -1358,7 +1356,7 @@ extension NetworkIntegrationTests {
     @Test func transportEventOverflowStopsTheHostAndAllowsARestart() async throws {
       let host = PartyHost()
       let failedStream = host.events
-      _ = try await host.start(hostName: "Overflow Host", advertise: false)
+      _ = try await host.start(hostName: "Overflow Host")
 
       await host.simulateTransportOverflowForTesting()
       try await waitUntil { host.port == nil }
@@ -1374,7 +1372,7 @@ extension NetworkIntegrationTests {
       #expect(await failedIterator.next() == nil)
 
       let restartedStream = host.events
-      _ = try await host.start(hostName: "Restarted Host", advertise: false)
+      _ = try await host.start(hostName: "Restarted Host")
       #expect(host.port != nil)
       #expect(host.errorMessage == nil)
       await host.stop()

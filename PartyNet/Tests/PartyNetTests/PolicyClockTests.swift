@@ -70,7 +70,7 @@ extension NetworkIntegrationTests {
         $0.continuousClock = clock
       } operation: {
         let host = hostWithLiveTransport()
-        let port = try await host.start(hostName: "Clock Host", advertise: false)
+        let port = try await host.start(hostName: "Clock Host")
         let client = PartyClient(displayName: "Grace Clock")
         await client.connect(host: "127.0.0.1", port: port)
         try await waitUntil { host.players.first?.isConnected == true }
@@ -95,7 +95,7 @@ extension NetworkIntegrationTests {
         $0.continuousClock = clock
       } operation: {
         let host = hostWithLiveTransport()
-        let port = try await host.start(hostName: "Reconnect Clock Host", advertise: false)
+        let port = try await host.start(hostName: "Reconnect Clock Host")
         let controllerID = ControllerID(
           rawValue: UUID(uuidString: "66666666-7777-8888-9999-AAAAAAAAAAAA")!
         )
@@ -127,7 +127,7 @@ extension NetworkIntegrationTests {
         $0.continuousClock = clock
       } operation: {
         let host = hostWithLiveTransport(reconnectGrace: .seconds(1))
-        let port = try await host.start(hostName: "Rename Reconnect Host", advertise: false)
+        let port = try await host.start(hostName: "Rename Reconnect Host")
         let client = PartyClient(displayName: "Original")
         await client.connect(host: "127.0.0.1", port: port)
         try await waitUntil { host.players.first?.isConnected == true }
@@ -167,7 +167,7 @@ extension NetworkIntegrationTests {
         $0.continuousClock = clock
       } operation: {
         let host = hostWithLiveTransport(reconnectGrace: .seconds(1))
-        let port = try await host.start(hostName: "Rename Replacement Host", advertise: false)
+        let port = try await host.start(hostName: "Rename Replacement Host")
         let controllerID = ControllerID(
           rawValue: UUID(uuidString: "BBBBBBBB-CCCC-DDDD-EEEE-FFFFFFFFFFFF")!)
         let first = PartyClient(controllerID: controllerID, displayName: "Original")

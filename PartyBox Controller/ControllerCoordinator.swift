@@ -315,7 +315,8 @@ final class ControllerCoordinator {
         client = PartyClient(
             controllerID: controllerID,
             displayName: name,
-            preferredMark: preferredMark
+            preferredMark: preferredMark,
+            bonjourServiceType: PartyBoxNetwork.serviceType
         )
         let defaultURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("PartyBox Controller", isDirectory: true)

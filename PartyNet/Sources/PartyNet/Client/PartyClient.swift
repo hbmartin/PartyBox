@@ -86,12 +86,16 @@ public final class PartyClient {
         controllerID: ControllerID = ControllerID(),
         displayName: String,
         preferredMark: PlayerMark? = nil,
-        inputSendInterval: Duration = .milliseconds(16)
+        inputSendInterval: Duration = .milliseconds(16),
+        bonjourServiceType: String? = nil
     ) {
         self.controllerID = controllerID
         self.displayName = DisplayName.sanitized(displayName, fallback: "Player")
         self.preferredMark = preferredMark
-        transport = ClientTransport(inputSendInterval: inputSendInterval)
+        transport = ClientTransport(
+            inputSendInterval: inputSendInterval,
+            bonjourServiceType: bonjourServiceType
+        )
     }
 
     isolated deinit {

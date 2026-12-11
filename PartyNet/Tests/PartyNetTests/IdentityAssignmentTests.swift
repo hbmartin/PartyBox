@@ -20,12 +20,46 @@ struct IdentityAssignmentTests {
         }
     }
 
+    @Test func hostAssignsPlayerColorsFromItsConfiguration() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let neutralHost = PartyHost()
+            let neutralPort = try await neutralHost.start(hostName: "Neutral Colors")
+            let neutralClient = PartyClient(displayName: "Ada")
+            await neutralClient.connect(host: "127.0.0.1", port: neutralPort)
+            try await waitUntil { neutralHost.players.count == 1 }
+            #expect(neutralHost.players.map(\.colorHex) == [PartyHostConfiguration.neutralPlayerColorHex])
+            await neutralClient.stop()
+            await neutralHost.stop()
+
+            let host = PartyHost()
+            let port = try await host.start(
+                hostName: "Configured Colors",
+                configuration: PartyHostConfiguration(
+                    playerColorHex: { $0.rawValue == 0 ? "#123456" : "#ABCDEF" }
+                )
+            )
+            let first = PartyClient(displayName: "Ada")
+            let second = PartyClient(displayName: "Grace")
+            await first.connect(host: "127.0.0.1", port: port)
+            await second.connect(host: "127.0.0.1", port: port)
+            try await waitUntil { host.players.count == 2 }
+            #expect(host.players.sorted { $0.id < $1.id }.map(\.colorHex) == ["#123456", "#ABCDEF"])
+            #expect(first.player?.colorHex == "#123456")
+            #expect(second.player?.colorHex == "#ABCDEF")
+            await first.stop()
+            await second.stop()
+            await host.stop()
+        }
+    }
+
     @Test func marksAreUniqueHumansDisplaceBotsAndBotKindIsTrusted() async throws {
         try await withDependencies {
             $0.continuousClock = ContinuousClock()
         } operation: {
             let host = PartyHost(reconnectGrace: .milliseconds(100))
-            let port = try await host.start(hostName: "Identity Test", advertise: false)
+            let port = try await host.start(hostName: "Identity Test")
             let botID = ControllerID()
             host.registerLocalBot(controllerID: botID)
             let bot = PartyClient(controllerID: botID, displayName: "Bot 1", preferredMark: .circle)
@@ -88,7 +122,7 @@ struct IdentityAssignmentTests {
             $0.continuousClock = ContinuousClock()
         } operation: {
             let host = PartyHost(reconnectGrace: .milliseconds(50))
-            let port = try await host.start(hostName: "Bot Capacity Test", advertise: false)
+            let port = try await host.start(hostName: "Bot Capacity Test")
             let captain = PartyClient(displayName: "Captain")
             let newcomer = PartyClient(displayName: "New Human")
             let botIDs = (0..<(PartyNetConstants.maximumControllers - 1)).map { _ in ControllerID() }
@@ -138,7 +172,7 @@ struct IdentityAssignmentTests {
                     }
                 )
             })
-            let port = try await host.start(hostName: "Bot Capacity Rollback Test", advertise: false)
+            let port = try await host.start(hostName: "Bot Capacity Rollback Test")
             let captain = PartyClient(displayName: "Captain")
             let newcomer = PartyClient(displayName: "Rejected Human")
             let botIDs = (0..<(PartyNetConstants.maximumControllers - 1)).map { _ in ControllerID() }
@@ -183,7 +217,7 @@ struct IdentityAssignmentTests {
                     }
                 )
             })
-            let port = try await host.start(hostName: "Overlapping Admission Test", advertise: false)
+            let port = try await host.start(hostName: "Overlapping Admission Test")
             let captain = PartyClient(displayName: "Captain")
             let controllerID = ControllerID()
             let firstArrival = PartyClient(controllerID: controllerID, displayName: "First Arrival")
@@ -239,7 +273,7 @@ struct IdentityAssignmentTests {
             $0.continuousClock = ContinuousClock()
         } operation: {
             let host = PartyHost(reconnectGrace: .milliseconds(50))
-            let port = try await host.start(hostName: "Bot Trust Test", advertise: false)
+            let port = try await host.start(hostName: "Bot Trust Test")
             let botID = ControllerID()
             host.registerLocalBot(controllerID: botID)
             let first = PartyClient(controllerID: botID, displayName: "Bot 1")
@@ -276,7 +310,7 @@ struct IdentityAssignmentTests {
                     }
                 )
             })
-            let port = try await host.start(hostName: "Mark Rollback Test", advertise: false)
+            let port = try await host.start(hostName: "Mark Rollback Test")
             let botID = ControllerID()
             host.registerLocalBot(controllerID: botID)
             let bot = PartyClient(controllerID: botID, displayName: "Bot", preferredMark: .circle)
@@ -310,7 +344,7 @@ struct IdentityAssignmentTests {
                     }
                 )
             })
-            let port = try await host.start(hostName: "Mark Reservation Test", advertise: false)
+            let port = try await host.start(hostName: "Mark Reservation Test")
             let botID = ControllerID()
             let selectorID = ControllerID()
             host.registerLocalBot(controllerID: botID)
@@ -366,7 +400,7 @@ struct IdentityAssignmentTests {
                     }
                 )
             })
-            let port = try await host.start(hostName: "Pending Mark Test", advertise: false)
+            let port = try await host.start(hostName: "Pending Mark Test")
             let selectorID = ControllerID()
             let selector = PartyClient(
                 controllerID: selectorID,
