@@ -8,8 +8,8 @@ struct FaultControlResponseTests {
         let succeeded: Bool
         let message: String
         let metadata: FaultRigMetadata?
-        let profile: FaultProfile?
-        let metrics: FaultMetrics
+        let profile: FaultRigProfile?
+        let metrics: FaultRigMetrics
     }
 
     @Test func missingHostInputActivityDecodesAsEmpty() throws {
@@ -18,7 +18,7 @@ struct FaultControlResponseTests {
             message: "ok",
             metadata: nil,
             profile: nil,
-            metrics: FaultMetrics()
+            metrics: FaultRigMetrics()
         )
 
         let response = try JSONDecoder().decode(
@@ -35,7 +35,7 @@ struct FaultControlResponseTests {
     }
 
     @Test func explicitScopeRequiresConfirmationFromTheServer() {
-        let response = FaultControlResponse(succeeded: true, message: "ok", profile: FaultProfile(lossScope: .perController))
+        let response = FaultControlResponse(succeeded: true, message: "ok", profile: FaultRigProfile(lossScope: .perController))
         #expect(response.failureMessage(for: udp(.perController)) == nil)
         #expect(response.failureMessage(for: udp(.shared)) == "Requested UDP loss scope shared, but the server reported per-controller.")
 
@@ -50,7 +50,7 @@ struct FaultControlResponseTests {
 
     @Test func legacyProfileConfirmsOnlySharedLoss() throws {
         let legacy = Data(#"{"seed":42,"udpDropPolicy":{"none":{}},"delayMilliseconds":0,"jitterMilliseconds":0,"reorderWindow":1}"#.utf8)
-        let profile = try JSONDecoder().decode(FaultProfile.self, from: legacy)
+        let profile = try JSONDecoder().decode(FaultRigProfile.self, from: legacy)
         let response = FaultControlResponse(succeeded: true, message: "ok", profile: profile)
         #expect(response.failureMessage(for: udp(.shared)) == nil)
         #expect(response.failureMessage(for: udp(.perController)) == "Requested UDP loss scope per-controller, but the server reported shared.")

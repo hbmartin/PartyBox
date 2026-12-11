@@ -80,7 +80,7 @@ extension NetworkIntegrationTests {
     }
 
     @Test func completeUDPLossFallsBackThenRecoversFromProbes() async throws {
-      let rig = FaultRig(profile: FaultProfile(udpDropPolicy: .rate(1)))
+      let rig = FaultRig(profile: FaultRigProfile(udpDropPolicy: .rate(1)))
       let metadata = try await rig.start()
       let client = PartyClient(displayName: "Fallback")
       await client.connect(host: metadata.host, port: metadata.tcpPort)
@@ -108,8 +108,8 @@ extension NetworkIntegrationTests {
     @Test(arguments: [UDPLossScope.shared, .perController])
     func reapplyingProfileRestartsSeededLoss(scope: UDPLossScope) async throws {
       let id = ControllerID(rawValue: UUID(uuidString: "0A6D9421-ED5E-4CD5-A7AC-87723EEC1234")!)
-      let original = FaultProfile(seed: 42, udpDropPolicy: .rate(0.5), lossScope: scope)
-      let replacement = FaultProfile(seed: 43, udpDropPolicy: .rate(0.5), lossScope: scope)
+      let original = FaultRigProfile(seed: 42, udpDropPolicy: .rate(0.5), lossScope: scope)
+      let replacement = FaultRigProfile(seed: 43, udpDropPolicy: .rate(0.5), lossScope: scope)
       func trace(_ rig: UDPReplayRig, _ peer: UDPReplayRig.Peer) async throws -> [Bool] {
         var drops: [Bool] = []
         for _ in 0..<32 { drops.append(try await rig.send(peer)) }
@@ -136,7 +136,7 @@ extension NetworkIntegrationTests {
 
     @Test(arguments: [UDPLossScope.shared, .perController])
     func profileResetRestartsOrdinalAfterTwoValidFrames(scope: UDPLossScope) async throws {
-      let profile = FaultProfile(udpDropPolicy: .every(3), lossScope: scope)
+      let profile = FaultRigProfile(udpDropPolicy: .every(3), lossScope: scope)
       try await UDPReplayRig.withRig(profile: profile) { rig in
         let peer = try await rig.connect(ControllerID())
         #expect(try await rig.send(peer) == false)
@@ -151,7 +151,7 @@ extension NetworkIntegrationTests {
 
     @Test func seededLossDelayJitterAndReorderingProduceMetricsAndValidInput() async throws {
       let rig = FaultRig(
-        profile: FaultProfile(
+        profile: FaultRigProfile(
           seed: 0xC0FFEE,
           udpDropPolicy: .rate(0.2),
           delayMilliseconds: 4,
@@ -185,7 +185,7 @@ extension NetworkIntegrationTests {
     }
 
     @Test func UDPDelayAddsLatencyWithoutThrottlingIngress() async throws {
-      let rig = FaultRig(profile: FaultProfile(delayMilliseconds: 50))
+      let rig = FaultRig(profile: FaultRigProfile(delayMilliseconds: 50))
       let metadata = try await rig.start()
       let client = PartyClient(displayName: "Delayed", inputSendInterval: .milliseconds(8))
       await client.connect(host: metadata.host, port: metadata.tcpPort)
@@ -356,7 +356,7 @@ extension NetworkIntegrationTests {
       outcome: DatagramSendOutcome,
       retryAfterFailure: Bool = false,
       stopBeforeCompletion: Bool = false
-    ) async throws -> (before: FaultMetrics, after: FaultMetrics, usedFreshConnection: Bool) {
+    ) async throws -> (before: FaultRigMetrics, after: FaultRigMetrics, usedFreshConnection: Bool) {
       let gate = DatagramSendGate(outcome: outcome)
       let host = PartyHost()
       let proxy = NetworkFaultProxy(udpSender: { connection, _ in

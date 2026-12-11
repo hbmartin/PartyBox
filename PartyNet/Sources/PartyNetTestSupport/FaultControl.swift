@@ -13,8 +13,8 @@ public struct FaultControlResponse: Codable, Equatable, Sendable {
     public let succeeded: Bool
     public let message: String
     public let metadata: FaultRigMetadata?
-    public let profile: FaultProfile?
-    public let metrics: FaultMetrics
+    public let profile: FaultRigProfile?
+    public let metrics: FaultRigMetrics
     public let hostInputActivity: [InputActivity]
 
     package func failureMessage(for request: FaultControlRequest) -> String? {
@@ -29,8 +29,8 @@ public struct FaultControlResponse: Codable, Equatable, Sendable {
         succeeded: Bool,
         message: String,
         metadata: FaultRigMetadata? = nil,
-        profile: FaultProfile? = nil,
-        metrics: FaultMetrics = FaultMetrics(),
+        profile: FaultRigProfile? = nil,
+        metrics: FaultRigMetrics = FaultRigMetrics(),
         hostInputActivity: [InputActivity] = []
     ) {
         self.succeeded = succeeded
@@ -55,8 +55,8 @@ public struct FaultControlResponse: Codable, Equatable, Sendable {
         succeeded = try container.decode(Bool.self, forKey: .succeeded)
         message = try container.decode(String.self, forKey: .message)
         metadata = try container.decodeIfPresent(FaultRigMetadata.self, forKey: .metadata)
-        profile = try container.decodeIfPresent(FaultProfile.self, forKey: .profile)
-        metrics = try container.decode(FaultMetrics.self, forKey: .metrics)
+        profile = try container.decodeIfPresent(FaultRigProfile.self, forKey: .profile)
+        metrics = try container.decode(FaultRigMetrics.self, forKey: .metrics)
         hostInputActivity =
             try container.decodeIfPresent(
                 [InputActivity].self,

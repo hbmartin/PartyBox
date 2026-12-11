@@ -7,11 +7,13 @@ let package = Package(
     platforms: [.macOS(.v26)],
     products: [
         .library(name: "PartyFault", targets: ["PartyFault"]),
-        .executable(name: "partyfault", targets: ["partyfault"]),
+        .executable(name: "partyfault", targets: ["PartyFaultCLI"]),
     ],
     targets: [
         .target(name: "PartyFault"),
-        .executableTarget(name: "partyfault", dependencies: ["PartyFault"], path: "Sources/PartyFaultCLI"),
+        // The CLI target must not differ from the library only by case: SwiftPM's native build
+        // system gives each target a `<name>.build` folder, and they collide on case-insensitive disks.
+        .executableTarget(name: "PartyFaultCLI", dependencies: ["PartyFault"]),
         .testTarget(name: "PartyFaultTests", dependencies: ["PartyFault"]),
     ]
 )

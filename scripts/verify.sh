@@ -126,14 +126,14 @@ start_fault_rig() {
     if [[ -n "$FAULT_PID" ]] && kill -0 "$FAULT_PID" 2>/dev/null; then return; fi
     run_logged partybox-fault-build swift build --package-path "$ROOT_DIR/PartyNet" --product partybox-fault
     run_logged partyload-build swift build --package-path "$ROOT_DIR/PartyNet" --product partyload
-    FAULT_READY="$ARTIFACT_DIR/partyfault-ready.json"
+    FAULT_READY="$ARTIFACT_DIR/partybox-fault-ready.json"
     rm -f "$FAULT_READY"
     "$ROOT_DIR/PartyNet/.build/debug/partybox-fault" serve \
-        --ready-file "$FAULT_READY" --seed 42 >"$ARTIFACT_DIR/partyfault.log" 2>&1 &
+        --ready-file "$FAULT_READY" --seed 42 >"$ARTIFACT_DIR/partybox-fault.log" 2>&1 &
     FAULT_PID=$!
     for _ in $(seq 1 200); do
         [[ -s "$FAULT_READY" ]] && break
-        kill -0 "$FAULT_PID" 2>/dev/null || { cat "$ARTIFACT_DIR/partyfault.log"; exit 1; }
+        kill -0 "$FAULT_PID" 2>/dev/null || { cat "$ARTIFACT_DIR/partybox-fault.log"; exit 1; }
         sleep 0.05
     done
     [[ -s "$FAULT_READY" ]] || { echo "partybox-fault did not become ready" >&2; exit 1; }
@@ -185,7 +185,7 @@ normal() {
         -scheme "PartyBox Controller" -testPlan PartyBoxController-Normal \
         -destination "$IOS_DESTINATION" \
         -resultBundlePath "$ARTIFACT_DIR/ios-normal.xcresult" \
-        PARTYFAULT_HOST="$FAULT_ADDRESS" test
+        PARTYBOX_FAULT_HOST="$FAULT_ADDRESS" test
 
     fault_control metrics >"$ARTIFACT_DIR/fault-metrics.json"
     run_xcode release-macos -project "$PROJECT" -scheme PartyBox \

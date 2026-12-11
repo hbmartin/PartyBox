@@ -10,7 +10,7 @@ import Testing
 struct UDPQueueBoundTests {
   @Test(.timeLimit(.minutes(1)), arguments: [false, true])
   func delayedForwardsStayBounded(omitFirstDatagram: Bool) async throws {
-    let rig = FaultRig(profile: FaultProfile(delayMilliseconds: 60_000))
+    let rig = FaultRig(profile: FaultRigProfile(delayMilliseconds: 60_000))
     let metadata = try await rig.start()
     do {
       let host = NWEndpoint.Host(metadata.host)

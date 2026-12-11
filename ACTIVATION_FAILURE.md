@@ -5,7 +5,7 @@
 `scripts/verify.sh normal` currently reaches the macOS host UI tests after the
 PartyNet tests and host unit tests pass, but XCTest does not consistently obtain
 an active PartyBox window. This is a test-launch problem: it is distinct from a
-compile failure, a unit-test failure, and the controller's PartyFault live smoke
+compile failure, a unit-test failure, and the controller's fault-rig live smoke
 test.
 
 Two signatures have been observed:
@@ -141,11 +141,11 @@ are present, not merely when `App.init` completes.
 - `scripts/verify.sh normal` completes the macOS host UI tests and proceeds to the
   tvOS, iOS, and Release checks without manual focus or process cleanup.
 
-## Related but separate: controller PartyFault smoke test
+## Related but separate: controller fault-rig smoke test
 
-`testLiveConnectionThroughPartyFault` requires a running `partybox-fault` process and a
-non-empty `PARTYFAULT_HOST`. `scripts/verify.sh normal` supplies both. A direct
+`testLiveConnectionThroughFaultRig` requires a running `partybox-fault` process and a
+non-empty `PARTYBOX_FAULT_HOST`. `scripts/verify.sh normal` supplies both. A direct
 controller `xcodebuild test` invocation without that setup is not a valid live-smoke
 run; fixture and interaction tests can still pass while this one fails to connect.
-Future standalone commands should either start PartyFault and pass its address or
+Future standalone commands should either start `partybox-fault` and pass its address or
 explicitly skip this smoke test.

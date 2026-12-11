@@ -6,8 +6,8 @@
     "codeCoverage" : true,
     "environmentVariableEntries" : [
       {
-        "key" : "PARTYFAULT_HOST",
-        "value" : "$(PARTYFAULT_HOST)"
+        "key" : "PARTYBOX_FAULT_HOST",
+        "value" : "$(PARTYBOX_FAULT_HOST)"
       }
     ],
     "mainThreadCheckerEnabled" : true,

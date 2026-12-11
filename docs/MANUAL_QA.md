@@ -311,8 +311,10 @@ motion in PartyPad settings.
 
 ### Network degradation
 
-Perform these only on a controlled test network or through the repository's PartyFault tooling. Do not
-degrade a shared production network.
+Perform these only on a controlled test network or through the repository's fault tools. Do not
+degrade a shared production network. `partybox-fault` impairs controller UDP input as well as the
+control channel. `partyfault` in front of the real host impairs only the TCP control channel. See
+the README's "Which fault tool?" section.
 
 - [ ] **NET-01 — Elevated latency:** Add delay until the phone badge crosses 50 ms. It turns orange, but
   gameplay remains coherent and the control connection stays alive within timeout limits.
@@ -413,5 +415,6 @@ Recovery/workaround:
 - [`../QUICKSTART.md`](../QUICKSTART.md) — installation, signing, distribution, and play setup.
 - [`TROUBLESHOOTING.md`](TROUBLESHOOTING.md) — network troubleshooting.
 - [`../README.md`](../README.md) — architecture and project layout.
-- [`../PartyFault/README.md`](../PartyFault/README.md) — controlled network impairment tooling.
+- [`../PartyFault/README.md`](../PartyFault/README.md) — the generic `partyfault` proxy. The README's
+  "Which fault tool?" section compares it with the PartyBox-aware `partybox-fault` rig.
 - `scripts/verify.sh [normal|asan|tsan|soak|all]` — automated verification profiles.

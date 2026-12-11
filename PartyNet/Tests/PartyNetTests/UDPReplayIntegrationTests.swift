@@ -13,7 +13,7 @@ extension NetworkIntegrationTests {
 
     @Test func perControllerLossReplaysAcrossInterleavingJitterAndReconnect() async throws {
       let segmentLength = 12
-      let baseline = FaultProfile(seed: 42, udpDropPolicy: .rate(0.5), lossScope: .perController, delayMilliseconds: 5)
+      let baseline = FaultRigProfile(seed: 42, udpDropPolicy: .rate(0.5), lossScope: .perController, delayMilliseconds: 5)
       let (firstLosses, secondLosses) = try await UDPReplayRig.withRig(profile: baseline) { rig in
         let first = try await rig.connect(firstID)
         let second = try await rig.connect(secondID)
@@ -31,7 +31,7 @@ extension NetworkIntegrationTests {
       #expect(secondLosses.prefix(segmentLength) != secondLosses.suffix(segmentLength))
       #expect(firstLosses.prefix(segmentLength) != secondLosses.prefix(segmentLength))
 
-      let jittered = FaultProfile(
+      let jittered = FaultRigProfile(
         seed: 42, udpDropPolicy: .rate(0.5), lossScope: .perController,
         delayMilliseconds: 5, jitterMilliseconds: 3
       )
@@ -62,7 +62,7 @@ extension NetworkIntegrationTests {
     }
 
     @Test func sharedLossOrdinalSpansControllersAndReconnects() async throws {
-      let profile = FaultProfile(udpDropPolicy: .every(3), lossScope: .shared)
+      let profile = FaultRigProfile(udpDropPolicy: .every(3), lossScope: .shared)
       try await UDPReplayRig.withRig(profile: profile) { rig in
         let first = try await rig.connect(firstID)
         let second = try await rig.connect(secondID)

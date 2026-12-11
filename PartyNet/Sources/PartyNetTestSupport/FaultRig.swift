@@ -7,7 +7,7 @@ public final class FaultRig {
     public let proxy: NetworkFaultProxy
     public let hostName: String
 
-    public init(hostName: String = "Fault Rig", profile: FaultProfile = .stable) {
+    public init(hostName: String = "Fault Rig", profile: FaultRigProfile = .stable) {
         self.hostName = hostName
         host = PartyHost()
         proxy = NetworkFaultProxy(profile: profile)

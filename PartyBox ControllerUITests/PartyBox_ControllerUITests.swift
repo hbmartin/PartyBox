@@ -264,11 +264,11 @@ final class PartyBox_ControllerUITests: XCTestCase {
     }
 
     @MainActor
-    func testLiveConnectionThroughPartyFault() throws {
-        guard let address = ProcessInfo.processInfo.environment["PARTYFAULT_HOST"],
+    func testLiveConnectionThroughFaultRig() throws {
+        guard let address = ProcessInfo.processInfo.environment["PARTYBOX_FAULT_HOST"],
               !address.isEmpty,
-              address != "$(PARTYFAULT_HOST)" else {
-            throw XCTSkip("scripts/verify.sh supplies PARTYFAULT_HOST for the live smoke flow")
+              address != "$(PARTYBOX_FAULT_HOST)" else {
+            throw XCTSkip("scripts/verify.sh supplies PARTYBOX_FAULT_HOST for the live smoke flow")
         }
         let suite = "PartyBoxControllerUITests.Live.\(UUID().uuidString)"
         let arguments = [

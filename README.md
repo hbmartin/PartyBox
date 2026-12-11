@@ -43,9 +43,9 @@ state. Peer-to-peer/AWDL is deliberately disabled — everyone shares one real W
 ```
 PartyBox/              Host app (tvOS + macOS): Cup flow and SwiftUI screens
 PartyBox Controller/   PartyPad iPhone app: touch/motion controls, private cues, trophies
-PartyNet/              Shared transport and wire protocol, plus the fault rig and load tools
+PartyNet/              Shared transport and wire protocol, plus the partybox-fault rig and load tools
 PartyKit/              App protocol and models, game runtime, and the PartyGames library
-PartyFault/            Apache-2.0 generic Network.framework fault proxy library + CLI
+PartyFault/            Apache-2.0 generic Network.framework fault proxy library + partyfault CLI
 Config/                Info.plists (Bonjour service + Local Network usage strings)
 TestPlans/             Normal / ASan / TSan / Soak test plans for both apps
 scripts/verify.sh      Automated build, test, sanitizer and soak suite
@@ -88,6 +88,15 @@ is no scheduled soak job.
 The normal gate also runs PartyKit's `PartyGamesTests` on tvOS through Xcode's
 `PartyKit-Package` scheme because the app test-plan picker does not expose that package test target.
 
+### Which fault tool?
+
+The repo has two fault proxies with different jobs:
+
+| Tool | Package | Use it for |
+|---|---|---|
+| `partybox-fault` | `PartyNet` (`PartyNetTestSupport`'s `FaultRig` and `NetworkFaultProxy`) | Impairing PartyBox controller traffic, UDP input included. It starts its own `PartyHost` behind the proxy and understands the PartyBox protocol: it rewrites the host's `Welcome.udpPort` so controller input flows through the proxy, and it can apply per-controller loss. `scripts/verify.sh soak`, the controller UI tests, and `partyload` use it. |
+| `partyfault` | `PartyFault` (Apache-2.0, no dependency on PartyBox code) | Any TCP or UDP service. It works on bytes and knows nothing about PartyBox. In front of a PartyBox host it impairs only the TCP control channel, because the host's `Welcome` still names the host's own UDP port. |
+
 For repeatable UDP loss in the PartyNet fault rig, set the seed with `partybox-fault serve --seed N`
 alongside the required `--ready-file` option. By default, all controllers share one packet counter
 and loss sequence. To give each controller an independent sequence, run
@@ -97,6 +106,8 @@ To switch back at the same loss rate, run
 Omitting `--loss-scope` keeps the current scope. On every `udp` command, omitted drop, delay,
 and jitter values default to zero and the reorder window defaults to one. Repeat any numeric
 settings you want to keep.
+`partybox-fault control --address HOST:PORT reset` clears every impairment and counter but keeps the
+seed, so a rig started with `--seed N` stays reproducible after a reset.
 Reapplying a profile restarts its sequences and preserves cumulative metrics. In per-controller mode,
 reconnecting the same controller restarts only its sequence. Loss and jitter now use independent
 random draws, so changing jitter preserves which packets drop. Earlier recordings that enabled jitter

@@ -1,10 +1,11 @@
-name: PartyNet tests
+name: Swift package tests
 
 on:
   pull_request:
     paths:
       - 'PartyNet/**'
       - 'PartyKit/**'
+      - 'PartyFault/**'
       - '.github/workflows/party-net-tests.yml'
   push:
     branches:
@@ -12,6 +13,7 @@ on:
     paths:
       - 'PartyNet/**'
       - 'PartyKit/**'
+      - 'PartyFault/**'
       - '.github/workflows/party-net-tests.yml'
 
 permissions:
@@ -32,3 +34,15 @@ jobs:
       - name: Run gameplay and app-protocol regressions
         # PartyKit depends on PartyNet by local path, so a change to either package reruns both.
         run: swift test --package-path PartyKit --no-parallel
+
+  partyfault-tests:
+    name: Generic fault proxy on macOS
+    runs-on: macos-26
+    timeout-minutes: 15
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Run PartyFault impairment and loopback proxy tests
+        # PartyFault is standalone: it does not depend on PartyNet or PartyKit.
+        run: swift test --package-path PartyFault --no-parallel
