@@ -64,6 +64,10 @@ plus the Apple app and simulator tests.
 Local verification uses Python 3 to give each PartyNet test command, including its build, a
 10-minute deadline. Set `PARTYBOX_PARTYNET_TEST_TIMEOUT_SECONDS` to a positive integer to override
 the deadline. A timeout stops the test processes, preserves the step log, and exits with status 124.
+Ctrl-C, `SIGTERM`, a terminal hangup, or `SIGQUIT` also stops them and exits with 128 plus the
+signal number. If a test command exits but leaves processes running, the watchdog stops them, prints
+a warning, and keeps the command's exit status. If the watchdog itself is killed with `SIGKILL`, the
+test processes keep running.
 
 Verification selects the newest installed runtime that meets the deployment target and supports
 the required device family. Xcode can support a simulator runtime newer than its SDK. For example,

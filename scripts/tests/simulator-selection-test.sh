@@ -8,7 +8,7 @@ trap 'rm -rf "$tmp_dir"' EXIT
 checkout="$tmp_dir/fixture checkout"
 mkdir -p "$checkout/scripts/tests" "$checkout/PartyBox.xcodeproj" "$checkout/PartyKit" "$tmp_dir/bin" "$tmp_dir/sdks"
 cp "$scripts_dir/verify.sh" "$scripts_dir/create-verification-simulator.sh" \
-    "$scripts_dir/select-verification-runtime.jq" "$checkout/scripts/"
+    "$scripts_dir/select-verification-runtime.jq" "$scripts_dir/run-test-with-deadline.py" "$checkout/scripts/"
 export PATH="$tmp_dir/bin:$PATH" FIXTURE="$tmp_dir" PARTYBOX_ARTIFACT_DIR="$tmp_dir/run label"
 unset PARTYBOX_IOS_DESTINATION PARTYBOX_TVOS_DESTINATION
 cp -R "$scripts_dir/../TestPlans" "$checkout/"
