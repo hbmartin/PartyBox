@@ -19,8 +19,8 @@ TERMINATION_GRACE = 5
 KILL_CONFIRM = 1
 SCAN_TIMEOUT = 2
 EXIT_DRAIN = 2
-LOG_STALL_TIMEOUT = 2
-LOG_WRITE_SIZE = 4096
+LOG_FLUSH_TIMEOUT = 5
+DIAGNOSTIC_FLUSH_TIMEOUT = 0.25
 MAX_PENDING_CHUNKS = 64
 NANOSECONDS_PER_SECOND = 1_000_000_000
 STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
@@ -72,69 +72,74 @@ def signal_groups(groups, signum):
             continue
 
 
-class TestOutput:
-    """Copy the test terminal to stdout without letting a stalled log reader block cleanup."""
-
-    def __init__(self, terminal):
-        self.terminal = terminal
-        self.open = True
-        self.pending = queue.Queue()
-        # Guards the counts and the time the writer last moved output.
-        self.changed = threading.Condition()
-        self.enqueued = 0
-        self.written = 0
-        self.progress = time.monotonic()
+class LogWriter:
+    def __init__(self, fd):
+        self.fd = fd
+        self.pending = queue.Queue(maxsize=MAX_PENDING_CHUNKS + 1)  # Reserve a slot for EOF.
         self.writer = threading.Thread(target=self.write_pending, daemon=True)
         self.writer.start()
 
-    def enqueue(self, fd, data):
-        with self.changed:
-            if self.written == self.enqueued:
-                self.progress = time.monotonic()  # An idle writer has not stalled.
-            self.enqueued += 1
-        self.pending.put((fd, data))
+    def enqueue(self, data):
+        self.pending.put_nowait(data)
 
     def write_pending(self):
-        unavailable = set()
+        available = True
         while True:
-            fd, data = self.pending.get()
-            if fd not in unavailable:
-                try:
-                    # Raw writes leave no Python buffer for interpreter shutdown to flush.
-                    remaining = memoryview(data)
-                    while remaining:
-                        # Small writes let a slow reader show progress before the stall timeout.
-                        written = os.write(fd, remaining[:LOG_WRITE_SIZE])
-                        if not written:
-                            break
-                        remaining = remaining[written:]
-                        with self.changed:
-                            self.progress = time.monotonic()
-                            self.changed.notify_all()
-                except OSError:
-                    unavailable.add(fd)
-            with self.changed:
-                self.written += 1
-                self.progress = time.monotonic()
-                self.changed.notify_all()
+            data = self.pending.get()
+            if data is None:
+                return
+            if not available:
+                continue  # Keep draining the queue after a reader closes its pipe.
+            try:
+                # Raw writes leave no Python buffer for interpreter shutdown to flush.
+                remaining = memoryview(data)
+                while remaining:
+                    written = os.write(self.fd, remaining)
+                    if not written:
+                        break
+                    remaining = remaining[written:]
+            except OSError:
+                available = False
 
     def backlogged(self):
         return self.pending.qsize() >= MAX_PENDING_CHUNKS
 
-    def stalled(self):
-        """Whether queued output has made no progress for too long. The caller holds `changed`."""
-        return self.written < self.enqueued and time.monotonic() - self.progress > LOG_STALL_TIMEOUT
+    def finish(self, deadline, interrupted=None):
+        self.pending.put_nowait(None)
+        while self.writer.is_alive() and (interrupted is None or not interrupted()):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            self.writer.join(min(POLL_INTERVAL, remaining))
+
+
+class TestOutput:
+    """Copy the test terminal to stdout without letting logging block cleanup."""
+
+    def __init__(self, terminal):
+        self.terminal = terminal
+        self.open = True
+        self.stdout = LogWriter(sys.stdout.fileno())
+        self.diagnostics = None
 
     def report(self, message):
         stream = sys.stderr
-        data = (message + "\n").encode(stream.encoding or "utf-8", errors="backslashreplace")
-        self.enqueue(stream.fileno(), data)
+        if self.diagnostics is None:
+            self.diagnostics = LogWriter(stream.fileno())
+        self.diagnostics.enqueue((message + "\n").encode(stream.encoding or "utf-8", errors="backslashreplace"))
 
-    def finish(self):
-        """Wait for queued output while the log reader keeps accepting it."""
-        with self.changed:
-            while self.written < self.enqueued and not self.stalled():
-                self.changed.wait(POLL_INTERVAL)
+    def finish_logs(self, interrupted):
+        deadline = time.monotonic() + LOG_FLUSH_TIMEOUT
+        while self.open and not interrupted():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            self.wait(min(POLL_INTERVAL, remaining))
+        self.stdout.finish(deadline, interrupted)
+
+    def finish_diagnostics(self):
+        if self.diagnostics is not None:
+            self.diagnostics.finish(time.monotonic() + DIAGNOSTIC_FLUSH_TIMEOUT)
 
     def wait(self, seconds):
         """Copy output for up to the given time, returning early if the terminal closes."""
@@ -146,25 +151,11 @@ class TestOutput:
             remaining = end - time.monotonic()
             if remaining <= 0:
                 return
-            with self.changed:
-                if self.backlogged():
-                    # Leave the test blocked on its terminal while the supervisor stays on its timer.
-                    self.changed.wait(min(remaining, POLL_INTERVAL))
-                    continue
+            if self.stdout.backlogged():
+                # Let the writer catch up without blocking the supervisor's timer.
+                time.sleep(min(0.01, remaining))
+                continue
             if not select.select([self.terminal], [], [], remaining)[0]:
-                return
-            self.copy()
-
-    def drain(self):
-        """Copy what is left on the terminal while the log reader keeps accepting output."""
-        while self.open:
-            with self.changed:
-                if self.backlogged():
-                    if self.stalled():
-                        return
-                    self.changed.wait(POLL_INTERVAL)
-                    continue
-            if not select.select([self.terminal], [], [], 0)[0]:
                 return
             self.copy()
 
@@ -178,47 +169,56 @@ class TestOutput:
         if not output:
             self.open = False
             return
-        self.enqueue(sys.stdout.fileno(), output)
+        self.stdout.enqueue(output)
 
 
 def stop_session(process, output, label):
     """Stop the session's processes.
 
-    Return whether any were still running and the process groups that outlived SIGKILL.
+    Return whether any were still running and whether we confirmed all were stopped.
     """
     term_deadline = time.monotonic() + TERMINATION_GRACE
     kill_deadline = None
     signaled = set()
     warned = False
+    retried_empty_failure = False
     while True:
+        scan_failed = False
         try:
             groups = process_groups(process.pid, SCAN_TIMEOUT)
         except (OSError, subprocess.SubprocessError):
+            scan_failed = True
             if not warned:
                 output.report(
                     f"{label}: could not list session processes. "
-                    "Cleanup is limited to process groups already found."
+                    "Cleanup may miss undiscovered groups."
                 )
                 warned = True
             groups = known_groups(signaled, process.pid)
         if process.poll() is None:
             groups.add(process.pid)  # Unreaped, so its process group ID cannot have been reused.
         now = time.monotonic()
-        if not groups or (kill_deadline is not None and now >= kill_deadline):
+        if not groups:
+            if scan_failed and not retried_empty_failure and now < (kill_deadline or term_deadline):
+                retried_empty_failure = True
+                output.wait(POLL_INTERVAL)
+                continue
             break
+        retried_empty_failure = False
         if now >= term_deadline:
             signal_groups(groups, signal.SIGKILL)
             if kill_deadline is None:
                 # Time the confirmation from the first SIGKILL, which a slow scan can delay.
                 kill_deadline = now + KILL_CONFIRM
+            elif now >= kill_deadline:
+                break  # Groups found by even this last scan got SIGKILL.
         else:
             signal_groups(groups - signaled, signal.SIGTERM)
         signaled.update(groups)
         output.wait(POLL_INTERVAL)
     if groups:
-        output.report(f"{label}: could not stop process groups {', '.join(map(str, sorted(groups)))}")
-    output.drain()
-    return bool(signaled), groups
+        output.report(f"{label}: could not confirm termination of process groups {', '.join(map(str, sorted(groups)))}")
+    return bool(signaled), not groups and not scan_failed
 
 
 def start_command(command, slave):
@@ -240,19 +240,16 @@ def run(label, seconds, command):
 
     def record_signal(signum, _frame):
         nonlocal interrupted
-        interrupted = signum
+        if interrupted is None:
+            interrupted = signum
 
     for signum in STOP_SIGNALS:
         signal.signal(signum, record_signal)
 
-    def report_interruption(signum):
-        output.report(f"{label} interrupted by signal {signum}")
-        return 128 + signum
-
     terminal, slave = pty.openpty()
     output = TestOutput(terminal)
     exit_status = None
-    status = None
+    timed_out = False
     try:
         process = start_command(command, slave)
         try:
@@ -264,7 +261,7 @@ def run(label, seconds, command):
                     if exit_status is None:
                         # Settle the timeout before cleanup, so a later signal cannot replace it.
                         output.report(f"{label} exceeded its {seconds}-second deadline")
-                        status = 124
+                        timed_out = True
                     break
                 if result is not None:
                     exit_status = result if result >= 0 else 128 - result
@@ -273,23 +270,25 @@ def run(label, seconds, command):
                     break
                 wait = min(limit - now, int(POLL_INTERVAL * NANOSECONDS_PER_SECOND))
                 output.wait(wait / NANOSECONDS_PER_SECOND)
-            if status is None and interrupted is not None:
-                status = report_interruption(interrupted)
         finally:
-            left_processes, survivors = stop_session(process, output, label)
+            left_processes, cleanup_confirmed = stop_session(process, output, label)
 
-        if status is None and interrupted is not None:
-            # A signal during cleanup replaces the command's own status, but never a timeout.
-            status = report_interruption(interrupted)
-        if status is None:
-            status = exit_status
-            if left_processes:
-                outcome = "could not stop them all" if survivors else "stopped them"
+        output.finish_logs(lambda: interrupted is not None)
+        if not timed_out:
+            if interrupted is not None:
+                output.report(f"{label} interrupted by signal {interrupted}")
+            elif left_processes:
+                outcome = "stopped them" if cleanup_confirmed else "could not confirm they all stopped"
                 output.report(f"{label} exited with status {exit_status} but left processes running; {outcome}")
-        return status
     finally:
         os.close(terminal)
-        output.finish()
+        output.finish_diagnostics()
+
+    if timed_out:
+        return 124
+    if interrupted is not None:
+        return 128 + interrupted
+    return exit_status
 
 
 if __name__ == "__main__":

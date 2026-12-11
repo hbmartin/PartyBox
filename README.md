@@ -63,15 +63,16 @@ plus the Apple app and simulator tests.
 
 Local verification uses Python 3 to give each PartyNet test command, including its build, a
 10-minute deadline. Set `PARTYBOX_PARTYNET_TEST_TIMEOUT_SECONDS` to a positive integer to override
-the deadline. When the deadline passes, the watchdog reports the timeout, stops the test processes,
-and exits with status 124, even if a signal arrives while it is stopping them.
-Ctrl-C, `SIGTERM`, a terminal hangup, or `SIGQUIT` also stops them and exits with 128 plus the
-signal number. If a test command exits but leaves processes running, the watchdog stops them, prints
-a warning, and keeps the command's exit status. The log keeps all output, including shutdown output,
-while its reader keeps reading, however slowly. If the reader accepts nothing for 2 seconds, the
-watchdog stops waiting for it and the log can be truncated. If listing processes fails, the watchdog
-warns, keeps retrying, and still stops every process group it has already found. If the watchdog
-itself is killed with `SIGKILL`, the test processes keep running.
+the deadline. The watchdog reports a timeout, stops the test processes, and returns 124 even if a
+signal arrives during cleanup. Otherwise Ctrl-C, `SIGTERM`, a terminal hangup, or `SIGQUIT` returns
+128 plus the signal number. These are the watchdog's statuses. The outer Bash pipeline can report
+`tee`'s exit status when `tee` also fails.
+
+If a test command leaves processes running, the watchdog attempts to stop them and warns if cleanup
+cannot be confirmed. A failed process scan triggers a warning and cleanup continues with the known
+groups and bounded retries. After cleanup, the watchdog spends up to five seconds flushing test
+output. A slow reader or a stop signal can truncate the log. If the watchdog itself is killed with
+`SIGKILL`, the test processes keep running.
 
 Verification selects the newest installed runtime that meets the deployment target and supports
 the required device family. Xcode can support a simulator runtime newer than its SDK. For example,
