@@ -129,9 +129,9 @@ Repo layout, briefly:
 |---|---|
 | `PartyBox/` | Host app: SwiftUI screens, coordinator, and host collaborators |
 | `PartyBox Controller/` | iPhone app: `ContentView.swift`, `ControllerCoordinator.swift` |
-| `PartyNet/` | Local SPM package — shared transport and wire protocol, plus the fault rig and load tools |
+| `PartyNet/` | Local SPM package — shared transport and wire protocol, plus the `partybox-fault` rig and `partyload` |
 | `PartyKit/` | Local SPM package — `PartyBoxCore`, `PartyGameRuntime`, and `PartyGames` |
-| `PartyFault/` | Standalone generic fault-proxy package; its CLI is named `partyfault` |
+| `PartyFault/` | Standalone generic fault-proxy package; its CLI is named `partyfault`. See README's "Which fault tool?" |
 | `Config/` | The two hand-maintained Info.plists (Bonjour + Local Network strings) |
 | `scripts/verify.sh` | The automated verification suite (not needed to play) |
 

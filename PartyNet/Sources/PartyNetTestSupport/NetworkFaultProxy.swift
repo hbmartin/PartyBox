@@ -32,9 +32,9 @@ public actor NetworkFaultProxy {
 
     private let clock: AnyClock<Duration>
     private let udpSender: UDPSender
-    private var profile: FaultProfile
+    private var profile: FaultRigProfile
     private var sharedDecisions: UDPDecisionStream
-    private var metrics = FaultMetrics()
+    private var metrics = FaultRigMetrics()
 
     private var upstreamHost: NWEndpoint.Host?
     private var upstreamTCPPort: NWEndpoint.Port?
@@ -60,14 +60,14 @@ public actor NetworkFaultProxy {
     public private(set) var tcpPort: UInt16?
     public private(set) var udpPort: UInt16?
 
-    public init(profile: FaultProfile = .stable) {
+    public init(profile: FaultRigProfile = .stable) {
         self.init(
             profile: profile,
             udpSender: { connection, data in try await connection.send(data) }
         )
     }
 
-    package init(profile: FaultProfile = .stable, udpSender: @escaping UDPSender) {
+    package init(profile: FaultRigProfile = .stable, udpSender: @escaping UDPSender) {
         @Dependency(\.continuousClock) var continuousClock
         clock = AnyClock(continuousClock)
         self.udpSender = udpSender
@@ -142,7 +142,7 @@ public actor NetworkFaultProxy {
         }
     }
 
-    public func setProfile(_ profile: FaultProfile) {
+    public func setProfile(_ profile: FaultRigProfile) {
         self.profile = profile
         sharedDecisions = UDPDecisionStream(profile: profile)
         for (token, session) in udpSessions {
@@ -151,18 +151,20 @@ public actor NetworkFaultProxy {
         reorderQueues.removeAll()
     }
 
+    /// Clears every impairment and the counters but keeps the seed, so a rig started with
+    /// `--seed N` stays reproducible after a reset.
     public func reset() {
-        setProfile(.stable)
+        setProfile(FaultRigProfile(seed: profile.seed))
         let activeTCPHandlers = metrics.activeTCPHandlers
-        metrics = FaultMetrics()
+        metrics = FaultRigMetrics()
         metrics.activeTCPBridges = downstreamConnections.count
         metrics.activeTCPHandlers = activeTCPHandlers
         metrics.activeUDPSessions = udpSessions.count
     }
 
-    public func currentProfile() -> FaultProfile { profile }
+    public func currentProfile() -> FaultRigProfile { profile }
 
-    public func currentMetrics() -> FaultMetrics { metrics }
+    public func currentMetrics() -> FaultRigMetrics { metrics }
 
     package func pendingUDPForwardCount() -> Int {
         udpForwardTasks.count + udpForwardQueues.values.reduce(0) { $0 + $1.count }

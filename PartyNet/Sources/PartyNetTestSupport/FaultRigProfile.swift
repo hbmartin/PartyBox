@@ -22,7 +22,7 @@ public enum UDPDropPolicy: Codable, Equatable, Sendable {
     }
 }
 
-public struct FaultProfile: Codable, Equatable, Sendable {
+public struct FaultRigProfile: Codable, Equatable, Sendable {
     public static let maximumDelayMilliseconds = 60_000
     public static let maximumReorderWindow = 1_024
 
@@ -71,10 +71,10 @@ public struct FaultProfile: Codable, Equatable, Sendable {
         try container.encode(reorderWindow, forKey: .reorderWindow)
     }
 
-    @available(*, deprecated, message: "FaultProfile values are validated during initialization.")
+    @available(*, deprecated, message: "FaultRigProfile values are validated during initialization.")
     public func validated() -> Self { self }
 
-    public static let stable = FaultProfile()
+    public static let stable = FaultRigProfile()
 
     private enum CodingKeys: String, CodingKey {
         case seed
@@ -86,7 +86,7 @@ public struct FaultProfile: Codable, Equatable, Sendable {
     }
 }
 
-public struct FaultMetrics: Codable, Equatable, Sendable {
+public struct FaultRigMetrics: Codable, Equatable, Sendable {
     public var tcpConnections = 0
     public var activeTCPBridges = 0
     public var activeTCPHandlers = 0

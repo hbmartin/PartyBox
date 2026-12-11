@@ -5,7 +5,7 @@ import PartyNet
 package struct UDPSessionDecisions: Sendable {
     private var individual: UDPDecisionStream?
 
-    package init(profile: FaultProfile, controllerID: ControllerID) {
+    package init(profile: FaultRigProfile, controllerID: ControllerID) {
         if profile.lossScope == .perController {
             individual = UDPDecisionStream(profile: profile, controllerID: controllerID)
         }
@@ -22,12 +22,12 @@ package struct UDPSessionDecisions: Sendable {
 
 /// Replay state for accepted datagrams in one loss scope.
 package struct UDPDecisionStream: Sendable {
-    private let profile: FaultProfile
+    private let profile: FaultRigProfile
     private var ordinal: UInt64 = 0
     private var dropState: UInt64
     private var jitterState: UInt64
 
-    package init(profile: FaultProfile, controllerID: ControllerID? = nil) {
+    package init(profile: FaultRigProfile, controllerID: ControllerID? = nil) {
         self.profile = profile
         var seed = profile.seed
         if let controllerID {

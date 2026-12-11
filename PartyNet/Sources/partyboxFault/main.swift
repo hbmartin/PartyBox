@@ -19,9 +19,9 @@ private func faultClientStack() -> FaultClientProtocol {
 }
 
 private extension NetworkFaultProxy {
-    func updateUDP(dropRate: Double, delay: Int, jitter: Int, reorderWindow: Int, lossScope: UDPLossScope?) -> FaultProfile {
+    func updateUDP(dropRate: Double, delay: Int, jitter: Int, reorderWindow: Int, lossScope: UDPLossScope?) -> FaultRigProfile {
         let current = currentProfile()
-        let applied = FaultProfile(
+        let applied = FaultRigProfile(
             seed: current.seed, udpDropPolicy: .rate(dropRate), lossScope: lossScope ?? current.lossScope,
             delayMilliseconds: delay, jitterMilliseconds: jitter, reorderWindow: reorderWindow
         )
@@ -89,14 +89,14 @@ private actor FaultControlServer {
         do {
             let request = try await withTimeout(
                 .seconds(5),
-                timeoutError: { PartyFaultError.timedOut }
+                timeoutError: { FaultRigCLIError.timedOut }
             ) {
                 try await connection.receive().content
             }
             let response = await execute(request)
             try await withTimeout(
                 .seconds(5),
-                timeoutError: { PartyFaultError.timedOut }
+                timeoutError: { FaultRigCLIError.timedOut }
             ) {
                 try await connection.send(response)
             }
@@ -105,7 +105,7 @@ private actor FaultControlServer {
             let hostInputActivity = await rig.hostInputActivity()
             try? await withTimeout(
                 .seconds(5),
-                timeoutError: { PartyFaultError.timedOut }
+                timeoutError: { FaultRigCLIError.timedOut }
             ) {
                 try await connection.send(FaultControlResponse(
                     succeeded: false,
@@ -120,11 +120,11 @@ private actor FaultControlServer {
     private func execute(_ request: FaultControlRequest) async -> FaultControlResponse {
         do {
             let message: String
-            var appliedProfile: FaultProfile?
+            var appliedProfile: FaultRigProfile?
             switch request {
             case .reset:
                 await rig.proxy.reset()
-                message = "fault profile and counters reset"
+                message = "fault profile and counters reset; seed kept"
             case let .udp(dropRate, delay, jitter, reorderWindow, lossScope):
                 appliedProfile = await rig.proxy.updateUDP(dropRate: dropRate, delay: delay, jitter: jitter,
                                                           reorderWindow: reorderWindow, lossScope: lossScope)
@@ -169,7 +169,7 @@ private actor FaultControlServer {
 
 }
 
-private enum PartyFaultError: Error, LocalizedError, Sendable {
+private enum FaultRigCLIError: Error, LocalizedError, Sendable {
     case usage(String)
     case invalidAddress
     case timedOut
@@ -186,7 +186,7 @@ private enum PartyFaultError: Error, LocalizedError, Sendable {
 }
 
 @main
-enum PartyFaultCommand {
+enum PartyBoxFaultCommand {
     static func main() async {
         do {
             let arguments = Array(CommandLine.arguments.dropFirst())
@@ -210,12 +210,12 @@ enum PartyFaultCommand {
         guard let readyPath = option("--ready-file", in: arguments) else { throw usageError() }
         let seed: UInt64
         if let value = option("--seed", in: arguments) {
-            guard let parsed = UInt64(value) else { throw PartyFaultError.usage("Invalid --seed value: \(value)") }
+            guard let parsed = UInt64(value) else { throw FaultRigCLIError.usage("Invalid --seed value: \(value)") }
             seed = parsed
         } else {
             seed = 1
         }
-        let rig = FaultRig(profile: FaultProfile(seed: seed))
+        let rig = FaultRig(profile: FaultRigProfile(seed: seed))
         let metadata = try await rig.start()
         do {
             let server = FaultControlServer(
@@ -240,7 +240,7 @@ enum PartyFaultCommand {
               let commandIndex = firstCommandIndex(in: arguments) else { throw usageError() }
         guard let endpoint = HostAddress(parsing: address),
               let port = NWEndpoint.Port(rawValue: endpoint.port) else {
-            throw PartyFaultError.invalidAddress
+            throw FaultRigCLIError.invalidAddress
         }
         let command = arguments[commandIndex]
         let trailing = Array(arguments.dropFirst(commandIndex + 1))
@@ -252,7 +252,7 @@ enum PartyFaultCommand {
             let lossScope: UDPLossScope?
             if trailing.contains("--loss-scope") {
                 guard let value = option("--loss-scope", in: trailing), let scope = UDPLossScope(rawValue: value) else {
-                    throw PartyFaultError.usage("--loss-scope requires shared or per-controller")
+                    throw FaultRigCLIError.usage("--loss-scope requires shared or per-controller")
                 }
                 lossScope = scope
             } else {
@@ -281,7 +281,7 @@ enum PartyFaultCommand {
         )
         let response = try await withTimeout(
             .seconds(5),
-            timeoutError: { PartyFaultError.timedOut }
+            timeoutError: { FaultRigCLIError.timedOut }
         ) {
             try await connection.send(request)
             return try await connection.receive().content
@@ -290,7 +290,7 @@ enum PartyFaultCommand {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         print(String(decoding: try encoder.encode(response), as: UTF8.self))
         if let failure = response.failureMessage(for: request) {
-            throw PartyFaultError.commandFailed(failure)
+            throw FaultRigCLIError.commandFailed(failure)
         }
     }
 
@@ -311,12 +311,12 @@ enum PartyFaultCommand {
     ) throws -> T {
         guard let value = option(name, in: arguments) else { return defaultValue }
         guard let parsed = T(value) else {
-            throw PartyFaultError.usage("Invalid \(name) value: \(value)")
+            throw FaultRigCLIError.usage("Invalid \(name) value: \(value)")
         }
         return parsed
     }
 
-    private static func usageError() -> PartyFaultError {
+    private static func usageError() -> FaultRigCLIError {
         .usage("""
         usage:
           partybox-fault serve --ready-file PATH [--seed N]

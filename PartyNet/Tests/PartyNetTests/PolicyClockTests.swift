@@ -258,7 +258,7 @@ extension NetworkIntegrationTests {
     }
 
     @Test func acknowledgmentLossUsesTCPAndUDPProbesUntilRecovery() async throws {
-      try await withInputRig(name: "Fallback Clock", profile: FaultProfile(udpDropPolicy: .rate(1))) { client, rig, clock in
+      try await withInputRig(name: "Fallback Clock", profile: FaultRigProfile(udpDropPolicy: .rate(1))) { client, rig, clock in
         var ticks = InputLoopTicks(clock)
         client.setAxes(axisX: 0.75)
         await client.waitForInputFlushForTesting()
@@ -327,7 +327,7 @@ extension NetworkIntegrationTests {
 
     private func withInputRig(
       name: String,
-      profile: FaultProfile = .stable,
+      profile: FaultRigProfile = .stable,
       operation: (PartyClient, FaultRig, ManualTestClock) async throws -> Void
     ) async throws {
       // Listener readiness and remote packet delivery use real time. Only the client policy is driven by ticks.

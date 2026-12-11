@@ -30,7 +30,7 @@ final class UDPReplayRig {
     )
   }
 
-  static func withRig<Result>(profile: FaultProfile, _ body: @MainActor (UDPReplayRig) async throws -> Result) async throws -> Result {
+  static func withRig<Result>(profile: FaultRigProfile, _ body: @MainActor (UDPReplayRig) async throws -> Result) async throws -> Result {
     let rig = FaultRig(profile: profile)
     let metadata = try await rig.start()
     do {

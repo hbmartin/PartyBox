@@ -24,4 +24,12 @@ client at those TCP and UDP ports. Profiles are clamped to safe bounds and seede
 be reproduced in CI. The proxy listeners follow `--bind`, while the control listener always binds
 to `127.0.0.1`; the emitted `controlHost` field reports that address explicitly.
 
+### PartyFault and `partybox-fault`
+
+PartyBox also ships `partybox-fault`, in the `PartyNet` package. It understands the PartyBox protocol
+and runs its own host, so it can route controller UDP input through the proxy. Use PartyFault for any
+other TCP or UDP service. In front of a PartyBox host, PartyFault impairs only the TCP control
+channel, because the host tells controllers its own UDP port. The repository README's "Which fault
+tool?" section compares the two.
+
 PartyFault is licensed under Apache-2.0.

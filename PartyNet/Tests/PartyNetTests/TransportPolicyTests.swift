@@ -40,21 +40,21 @@ struct TransportPolicyTests {
   }
 
   @Test func profileValidationNormalizesBounds() async throws {
-    #expect(FaultProfile(udpDropPolicy: .rate(-1)).udpDropPolicy == .rate(0))
-    #expect(FaultProfile(udpDropPolicy: .rate(2)).udpDropPolicy == .rate(1))
+    #expect(FaultRigProfile(udpDropPolicy: .rate(-1)).udpDropPolicy == .rate(0))
+    #expect(FaultRigProfile(udpDropPolicy: .rate(2)).udpDropPolicy == .rate(1))
     #expect(
-      FaultProfile(delayMilliseconds: -1, jitterMilliseconds: -2, reorderWindow: 0)
-        == FaultProfile(delayMilliseconds: 0, jitterMilliseconds: 0, reorderWindow: 1))
+      FaultRigProfile(delayMilliseconds: -1, jitterMilliseconds: -2, reorderWindow: 0)
+        == FaultRigProfile(delayMilliseconds: 0, jitterMilliseconds: 0, reorderWindow: 1))
     #expect(
-      FaultProfile(delayMilliseconds: .max, jitterMilliseconds: .max, reorderWindow: .max)
-        == FaultProfile(
-          delayMilliseconds: FaultProfile.maximumDelayMilliseconds,
-          jitterMilliseconds: FaultProfile.maximumDelayMilliseconds,
-          reorderWindow: FaultProfile.maximumReorderWindow
+      FaultRigProfile(delayMilliseconds: .max, jitterMilliseconds: .max, reorderWindow: .max)
+        == FaultRigProfile(
+          delayMilliseconds: FaultRigProfile.maximumDelayMilliseconds,
+          jitterMilliseconds: FaultRigProfile.maximumDelayMilliseconds,
+          reorderWindow: FaultRigProfile.maximumReorderWindow
         ))
 
     let decoded = try JSONDecoder().decode(
-      FaultProfile.self,
+      FaultRigProfile.self,
       from: Data(
         #"{"seed":0,"udpDropPolicy":{"every":{"_0":0}},"delayMilliseconds":-1,"jitterMilliseconds":70000,"reorderWindow":2000}"#.utf8
       )
@@ -62,16 +62,16 @@ struct TransportPolicyTests {
     let proxy = NetworkFaultProxy(profile: decoded)
     #expect(
       await proxy.currentProfile()
-        == FaultProfile(
+        == FaultRigProfile(
           seed: 1,
           udpDropPolicy: .none,
           delayMilliseconds: 0,
-          jitterMilliseconds: FaultProfile.maximumDelayMilliseconds,
-          reorderWindow: FaultProfile.maximumReorderWindow
+          jitterMilliseconds: FaultRigProfile.maximumDelayMilliseconds,
+          reorderWindow: FaultRigProfile.maximumReorderWindow
         ))
 
     let decodedReplacement = try JSONDecoder().decode(
-      FaultProfile.self,
+      FaultRigProfile.self,
       from: Data(
         #"{"seed":0,"udpDropPolicy":{"every":{"_0":0}},"delayMilliseconds":70000,"jitterMilliseconds":-1,"reorderWindow":0}"#.utf8
       )
@@ -79,10 +79,10 @@ struct TransportPolicyTests {
     await proxy.setProfile(decodedReplacement)
     #expect(
       await proxy.currentProfile()
-        == FaultProfile(
+        == FaultRigProfile(
           seed: 1,
           udpDropPolicy: .none,
-          delayMilliseconds: FaultProfile.maximumDelayMilliseconds,
+          delayMilliseconds: FaultRigProfile.maximumDelayMilliseconds,
           jitterMilliseconds: 0,
           reorderWindow: 1
         ))
@@ -93,8 +93,8 @@ struct TransportPolicyTests {
     let legacy = Data(#"{"udp":{"dropRate":0.5,"delayMilliseconds":2,"jitterMilliseconds":1,"reorderWindow":1}}"#.utf8)
     #expect(try decoder.decode(FaultControlRequest.self, from: legacy)
       == .udp(dropRate: 0.5, delayMilliseconds: 2, jitterMilliseconds: 1, reorderWindow: 1))
-    let profile = FaultProfile(lossScope: .perController)
-    #expect(try decoder.decode(FaultProfile.self, from: JSONEncoder().encode(profile)) == profile)
+    let profile = FaultRigProfile(lossScope: .perController)
+    #expect(try decoder.decode(FaultRigProfile.self, from: JSONEncoder().encode(profile)) == profile)
     let request = FaultControlRequest.udp(dropRate: 0.5, delayMilliseconds: 2, jitterMilliseconds: 1,
                                           reorderWindow: 1, lossScope: .perController)
     #expect(try decoder.decode(FaultControlRequest.self, from: JSONEncoder().encode(request)) == request)
@@ -102,7 +102,7 @@ struct TransportPolicyTests {
 
   @Test(arguments: [UDPLossScope.shared, .perController])
   func everyOtherPacketUsesTheSelectedLossScope(scope: UDPLossScope) {
-    let profile = FaultProfile(udpDropPolicy: .every(2), lossScope: scope)
+    let profile = FaultRigProfile(udpDropPolicy: .every(2), lossScope: scope)
     var shared = UDPDecisionStream(profile: profile)
     var first = UDPSessionDecisions(profile: profile, controllerID: ControllerID())
     var second = UDPSessionDecisions(profile: profile, controllerID: ControllerID())
@@ -114,9 +114,30 @@ struct TransportPolicyTests {
     #expect(drops == (scope == .shared ? [false, true, false, true] : [false, false, true, true]))
   }
 
+  @Test func resetClearsImpairmentsAndCountersButKeepsTheSeed() async {
+    let proxy = NetworkFaultProxy(profile: FaultRigProfile(seed: 42))
+    await proxy.setProfile(FaultRigProfile(
+      seed: 42,
+      udpDropPolicy: .rate(0.15),
+      lossScope: .perController,
+      delayMilliseconds: 12,
+      jitterMilliseconds: 7,
+      reorderWindow: 2
+    ))
+    await proxy.noteHostRestart()
+    await proxy.cutTCP()
+    #expect(await proxy.currentMetrics().hostRestarts == 1)
+    #expect(await proxy.currentMetrics().tcpCuts == 1)
+
+    await proxy.reset()
+
+    #expect(await proxy.currentProfile() == FaultRigProfile(seed: 42))
+    #expect(await proxy.currentMetrics() == FaultRigMetrics())
+  }
+
   @Test func seededPacketLossIsReproducible() {
     func dropDecisions(seed: UInt64, jitter: Int = 0) -> [Bool] {
-      var stream = UDPDecisionStream(profile: FaultProfile(seed: seed, udpDropPolicy: .rate(0.5), jitterMilliseconds: jitter))
+      var stream = UDPDecisionStream(profile: FaultRigProfile(seed: seed, udpDropPolicy: .rate(0.5), jitterMilliseconds: jitter))
       return (0..<64).map { _ in
         let dropped = stream.consumeDropDecision()
         if !dropped { _ = stream.nextDelayMilliseconds() }

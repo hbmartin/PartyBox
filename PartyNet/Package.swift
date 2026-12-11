@@ -50,8 +50,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "partyboxFault",
-            dependencies: ["PartyNet", "PartyNetTestSupport"],
-            path: "Sources/partyfault"
+            dependencies: ["PartyNet", "PartyNetTestSupport"]
         ),
         .testTarget(
             name: "PartyNetTests",
