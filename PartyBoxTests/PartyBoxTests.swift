@@ -2967,10 +2967,23 @@ struct PartyBoxTests {
             #expect(coordinator.phase == .playing)
             #expect(coordinator.botParticipantCountForTesting == 6)
             #expect(coordinator.readyBotClientCountForTesting == 6)
-            let appliedBeforeBotControl = coordinator.botInputFramesAppliedForTesting
-            try await waitUntil(timeout: .seconds(5)) {
-                coordinator.botInputFramesAppliedForTesting > appliedBeforeBotControl
+            // Compare each bot with its own count: a bot that reconnects starts again from zero,
+            // so a running total can fall even while the other bots keep sending.
+            let acceptedBeforeBotControl = botAcceptedFrameCounts(coordinator)
+            try await waitUntil(
+                timeout: .seconds(5),
+                diagnostics: { botInputDiagnostics(coordinator, baseline: acceptedBeforeBotControl) }
+            ) {
+                botAcceptedFrameCounts(coordinator).contains { playerID, count in
+                    count > acceptedBeforeBotControl[playerID, default: 0]
+                }
             }
+            #expect(
+                coordinator.botClientsForTesting.allSatisfy {
+                    if case .connected = $0.state { true } else { false }
+                },
+                "A bot left the connected state: \(botInputDiagnostics(coordinator, baseline: acceptedBeforeBotControl))"
+            )
 
             let newcomer = PartyClient(displayName: "New Human")
             await newcomer.connect(host: "127.0.0.1", port: port)
@@ -3340,6 +3353,7 @@ struct PartyBoxTests {
     private func waitUntil(
         timeout: Duration = .seconds(3),
         sourceLocation: SourceLocation = #_sourceLocation,
+        diagnostics: (@MainActor () -> String)? = nil,
         condition: @escaping @MainActor () -> Bool
     ) async throws {
         let clock = ContinuousClock()
@@ -3347,7 +3361,38 @@ struct PartyBoxTests {
         while !condition(), clock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
-        try #require(condition(), sourceLocation: sourceLocation)
+        try #require(condition(), "\(diagnostics?() ?? "")", sourceLocation: sourceLocation)
+    }
+
+    /// Host-accepted input frames for each bot that has a player, keyed by player.
+    private func botAcceptedFrameCounts(_ coordinator: HostCoordinator) -> [PlayerID: UInt64] {
+        let botIDs = Set(coordinator.botClientsForTesting.compactMap { $0.player?.id })
+        return Dictionary(
+            coordinator.host.inputs.activitySnapshot()
+                .filter { botIDs.contains($0.playerID) }
+                .map { ($0.playerID, $0.acceptedFrameCount) },
+            uniquingKeysWith: max
+        )
+    }
+
+    /// What each bot sent and what the host accepted, for a failure message.
+    private func botInputDiagnostics(
+        _ coordinator: HostCoordinator,
+        baseline: [PlayerID: UInt64]
+    ) -> String {
+        let accepted = botAcceptedFrameCounts(coordinator)
+        let bots = coordinator.botClientsForTesting.map { bot in
+            let playerID = bot.player?.id
+            let label = playerID.map { "P\($0.rawValue)" } ?? "no player"
+            let hostCounts = playerID.map {
+                " accepted=\(baseline[$0, default: 0])->\(accepted[$0, default: 0])"
+            } ?? ""
+            return "\(label) state=\(bot.state) sent=\(bot.inputFramesSent)"
+                + " udp=\(bot.udpInputFramesSent) tcp=\(bot.tcpInputFramesSent)"
+                + " tcpFallback=\(bot.usesTCPFallback)\(hostCounts)"
+        }
+        return "Bot input stalled. Sent in total: \(coordinator.botInputFramesSentForTesting). "
+            + bots.joined(separator: "; ")
     }
 
     @MainActor

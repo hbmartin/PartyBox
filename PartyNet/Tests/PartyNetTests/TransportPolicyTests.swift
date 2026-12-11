@@ -6,7 +6,11 @@ import Testing
 
 @testable import PartyNet
 
-@Suite("Transport policies", .dependency(\.continuousClock, ContinuousClock()))
+@Suite(
+  "Transport policies",
+  .dependency(\.continuousClock, ContinuousClock()),
+  .timeLimit(.minutes(1))
+)
 struct TransportPolicyTests {
   @Test func pingDeadlineTracksOldestUnansweredPing() async {
     let clock = TestClock()

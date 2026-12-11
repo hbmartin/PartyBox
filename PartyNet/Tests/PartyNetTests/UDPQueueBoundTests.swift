@@ -5,7 +5,12 @@ import Testing
 
 @testable import PartyNet
 
-@Suite("UDP queue bound", .serialized, .dependency(\.continuousClock, ContinuousClock()))
+@Suite(
+  "UDP queue bound",
+  .serialized,
+  .dependency(\.continuousClock, ContinuousClock()),
+  .timeLimit(.minutes(1))
+)
 @MainActor
 struct UDPQueueBoundTests {
   @Test(.timeLimit(.minutes(1)), arguments: [false, true])
