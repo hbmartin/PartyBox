@@ -48,34 +48,6 @@ public enum PlayerMark: String, Codable, CaseIterable, Equatable, Hashable, Send
         let value = Int(bytes.0 ^ bytes.5 ^ bytes.10 ^ bytes.15)
         return allCases[value % allCases.count]
     }
-
-    public var systemImageName: String {
-        switch self {
-        case .circle: "circle.fill"
-        case .square: "square.fill"
-        case .triangle: "triangle.fill"
-        case .diamond: "diamond.fill"
-        case .star: "star.fill"
-        case .hexagon: "hexagon.fill"
-        case .plus: "plus"
-        case .ring: "circle"
-        }
-    }
-
-    public var glyph: String {
-        switch self {
-        case .circle: "●"
-        case .square: "■"
-        case .triangle: "▲"
-        case .diamond: "◆"
-        case .star: "★"
-        case .hexagon: "⬢"
-        case .plus: "+"
-        case .ring: "○"
-        }
-    }
-
-    public var title: String { rawValue.capitalized }
 }
 
 public struct PlayerInfo: Codable, Hashable, Sendable, Identifiable {
@@ -103,46 +75,6 @@ public struct PlayerInfo: Codable, Hashable, Sendable, Identifiable {
     }
 
     public var number: Int { Int(id.rawValue) + 1 }
-}
-
-public struct RGBComponents: Equatable, Sendable {
-    public let red: Double
-    public let green: Double
-    public let blue: Double
-
-    public init(red: Double, green: Double, blue: Double) {
-        self.red = red
-        self.green = green
-        self.blue = blue
-    }
-}
-
-public enum ArcadePalette {
-    public static let cyan = "#32E6FF"
-    public static let magenta = "#FF4FD8"
-    public static let lime = "#6DFF78"
-
-    public static func rgb(_ value: String) -> RGBComponents? {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hex = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
-        guard hex.count == 6, let number = UInt64(hex, radix: 16) else { return nil }
-        return RGBComponents(
-            red: Double((number >> 16) & 0xFF) / 255,
-            green: Double((number >> 8) & 0xFF) / 255,
-            blue: Double(number & 0xFF) / 255
-        )
-    }
-}
-
-public enum PlayerPalette {
-    public static let colors = [
-        ArcadePalette.cyan, ArcadePalette.magenta, "#FFE44D", ArcadePalette.lime,
-        "#FF7A3D", "#9F7BFF", "#F5F7FF", "#55A7FF",
-    ]
-
-    public static func color(for id: PlayerID) -> String {
-        colors[Int(id.rawValue) % colors.count]
-    }
 }
 
 public enum DisplayName {

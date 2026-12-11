@@ -7,7 +7,7 @@ public final class FaultRig {
     public let proxy: NetworkFaultProxy
     public let hostName: String
 
-    public init(hostName: String = "PartyBox Fault Rig", profile: FaultProfile = .stable) {
+    public init(hostName: String = "Fault Rig", profile: FaultProfile = .stable) {
         self.hostName = hostName
         host = PartyHost()
         proxy = NetworkFaultProxy(profile: profile)
@@ -15,7 +15,7 @@ public final class FaultRig {
 
     @discardableResult
     public func start() async throws -> FaultRigMetadata {
-        let upstreamPort = try await host.start(hostName: hostName, advertise: false)
+        let upstreamPort = try await host.start(hostName: hostName)
         do {
             let ports = try await proxy.start(upstreamTCPPort: upstreamPort)
             return FaultRigMetadata(
@@ -39,7 +39,7 @@ public final class FaultRig {
         await host.stop()
         host = PartyHost()
         do {
-            let upstreamPort = try await host.start(hostName: hostName, advertise: false)
+            let upstreamPort = try await host.start(hostName: hostName)
             try await proxy.updateUpstream(tcpPort: upstreamPort)
         } catch {
             await host.stop()

@@ -121,8 +121,11 @@ actor HostTransport {
     udpTasks.values.forEach { $0.cancel() }
   }
 
-  func start(hostName: String, hostInstanceID: UUID, advertise: Bool = true) async throws -> UInt16
-  {
+  func start(
+    hostName: String,
+    hostInstanceID: UUID,
+    bonjourServiceType: String? = nil
+  ) async throws -> UInt16 {
     reset(finishEvents: false)
     let generation = lifecycleGeneration
     do {
@@ -155,17 +158,16 @@ actor HostTransport {
       guard lifecycleGeneration == generation else { throw PartyNetTransportError.stopped }
       boundUDPPort = udpPort
 
-      let provider: (any ListenerProvider)? =
-        advertise
-        ? BonjourListenerProvider(
+      let provider: (any ListenerProvider)? = bonjourServiceType.map { serviceType in
+        BonjourListenerProvider(
           name: hostName,
-          type: PartyNetConstants.serviceType,
+          type: serviceType,
           txtRecord: NWTXTRecord([
             "v": String(PartyNetConstants.protocolVersion),
             "id": hostInstanceID.uuidString,
           ])
         )
-        : nil
+      }
       let tcp = try NetworkListener<HostControlProtocol>(
         for: provider,
         using: .parameters { hostControlStack() }.peerToPeerIncluded(false)
@@ -193,7 +195,7 @@ actor HostTransport {
         validate: { try await self.requireCurrentLifecycle(generation) }
       )
       guard lifecycleGeneration == generation else { throw PartyNetTransportError.stopped }
-      logger.info("PartyBox host ready on TCP \(tcpPort), UDP \(udpPort)")
+      logger.info("Host ready on TCP \(tcpPort), UDP \(udpPort)")
       return tcpPort
     } catch {
       if lifecycleGeneration == generation { stop() }

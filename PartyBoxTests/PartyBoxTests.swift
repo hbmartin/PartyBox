@@ -15,6 +15,14 @@ struct PartyBoxTests {
     private let bottom = PlayerID(0)
     private let top = PlayerID(1)
 
+    @Test func infoPlistDeclaresTheAdvertisedBonjourService() throws {
+        let services = try #require(
+            Bundle.main.object(forInfoDictionaryKey: "NSBonjourServices") as? [String]
+        )
+        #expect(services.contains(PartyBoxNetwork.serviceType))
+        #expect(PartyHostConfiguration.partyBox.bonjourServiceType == PartyBoxNetwork.serviceType)
+    }
+
     @Test func cupForfeitsEarnZeroAndEligiblePlacementsAreCompacted() throws {
         let participants = (0..<3).map { slot in
             let id = PlayerID(UInt8(slot))

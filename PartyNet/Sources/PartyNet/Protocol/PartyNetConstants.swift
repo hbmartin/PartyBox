@@ -1,7 +1,6 @@
 import Foundation
 
 public enum PartyNetConstants {
-    public static let serviceType = "_partybox._tcp"
     public static let protocolVersion: UInt16 = 5
     public static let maximumControllers = 8
     public static let maximumApplicationPayloadBytes = 65_536

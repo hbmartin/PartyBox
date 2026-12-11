@@ -363,7 +363,7 @@ extension NetworkIntegrationTests {
         try await gate.send(on: connection)
       })
       do {
-        let upstreamPort = try await host.start(hostName: "Cancellation Host", advertise: false)
+        let upstreamPort = try await host.start(hostName: "Cancellation Host")
         let proxyPorts = try await proxy.start(upstreamTCPPort: upstreamPort)
         let proxyTCPPort = try #require(NWEndpoint.Port(rawValue: proxyPorts.tcp))
         let control = ClientControlConnection(

@@ -24,7 +24,7 @@ The [release guide](docs/RELEASE.md) covers TestFlight uploads and Sentry symbol
 |---|---|---|
 | `PartyBox` | The host app | tvOS 26+ **and** macOS 26+ (one target, native on both) |
 | `PartyBox Controller` | PartyPad, the iPhone controller | iOS 27.0+, iPhone only, portrait |
-| `PartyNet` | Local Swift package | The shared transport, used by both apps |
+| `PartyNet` | Local Swift package | The shared transport, used by both apps. It is app-neutral: PartyKit's `PartyHostConfiguration.partyBox` supplies the Bonjour service type and player colors |
 | `PartyKit` | Local Swift package | `PartyBoxCore` (app protocol and models), `PartyGameRuntime`, and `PartyGames` (game implementations with headless tests), built on PartyNet |
 
 Building PartyPad requires Xcode with the **iOS 27.0 SDK or later**. Running its simulator tests

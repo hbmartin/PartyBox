@@ -52,6 +52,13 @@ struct PartyBox_ControllerTests {
         }
     }
 
+    @Test func infoPlistDeclaresTheBrowsedBonjourService() throws {
+        let services = try #require(
+            Bundle.main.object(forInfoDictionaryKey: "NSBonjourServices") as? [String]
+        )
+        #expect(services.contains(PartyBoxNetwork.serviceType))
+    }
+
     @Test func controllerLaunchArgumentsParseStableIdentityAndHost() throws {
         let configuration = ControllerLaunchConfiguration(arguments: [
             "PartyBox Controller", "--ui-testing", "--scenario", "spectator",
@@ -150,7 +157,7 @@ struct PartyBox_ControllerTests {
             let hostName = "Name Test Host"
             let coordinator = ControllerCoordinator(defaults: defaults, configuration: configuration)
             do {
-                let port = try await host.start(hostName: hostName, advertise: false)
+                let port = try await host.start(hostName: hostName)
                 let destination = try DiscoveredHost(host: "127.0.0.1", port: port, name: hostName)
                 coordinator.displayNameDraft = draft
                 await coordinator.connect(to: destination)

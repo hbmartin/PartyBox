@@ -364,6 +364,7 @@ final class HostCoordinator {
             guard isStarted, lifecycleGeneration == generation else { return }
             _ = try await host.start(
                 hostName: name,
+                configuration: .partyBox,
                 hostInstanceID: preservingHostInstanceID
             )
             guard isStarted, lifecycleGeneration == generation else { return }

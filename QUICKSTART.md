@@ -38,7 +38,7 @@ PartyBox is a **star topology**. One host owns the game; every phone is a dumb-i
 
 Facts worth knowing before you start:
 
-- **8 controllers max.** The 9th phone is rejected with *"This PartyBox already has 8 controllers."*
+- **8 controllers max.** The 9th phone is rejected with *"This host already has 8 controllers."*
 - **All 8 play.** Four-Way Pong seats four at a time; with five or more, the rest wait on a
   winner-stays bench and rotate in as paddles fall. The other games put everyone straight into the same round.
 - **1 player is enough to start** — a solo match is a practice run.
@@ -445,7 +445,7 @@ They connect exactly the same way. All eight play every game. In Four-Way Pong, 
 start **ON DECK** and take over a paddle when its player is knocked out.
 
 ✅ A **9th** phone is rejected with **CAN'T JOIN** and
-*"This PartyBox already has 8 controllers."*
+*"This host already has 8 controllers."*
 
 ### Step 7 — Open the game menu
 

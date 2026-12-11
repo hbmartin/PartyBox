@@ -26,12 +26,19 @@ typealias ClientBrowserRunner = @Sendable (
   _ publish: @escaping @Sendable ([Bonjour.Endpoint]) async -> Void
 ) async throws -> Void
 
-private func runBonjourBrowser(publish: @escaping @Sendable ([Bonjour.Endpoint]) async -> Void) async throws {
-  let parameters = NWParameters.tcp
-  parameters.includePeerToPeer = false
-  let browser = NetworkBrowser(
-    for: .bonjour(PartyNetConstants.serviceType, includeTxtRecord: true), using: parameters)
-  try await browser.run { endpoints in await publish(endpoints) }
+struct MissingBonjourServiceTypeError: Error, LocalizedError, Sendable {
+  var errorDescription: String? { "No Bonjour service type is configured." }
+}
+
+private func bonjourBrowserRunner(serviceType: String?) -> ClientBrowserRunner {
+  { publish in
+    guard let serviceType else { throw MissingBonjourServiceTypeError() }
+    let parameters = NWParameters.tcp
+    parameters.includePeerToPeer = false
+    let browser = NetworkBrowser(
+      for: .bonjour(serviceType, includeTxtRecord: true), using: parameters)
+    try await browser.run { endpoints in await publish(endpoints) }
+  }
 }
 
 public enum PartyClientError: Error, LocalizedError, Sendable {
@@ -43,7 +50,7 @@ public enum PartyClientError: Error, LocalizedError, Sendable {
   public var errorDescription: String? {
     switch self {
     case .invalidAddress: "The host address is invalid."
-    case .incompatibleHost: "This host uses an incompatible PartyBox protocol."
+    case .incompatibleHost: "This host uses an incompatible protocol version."
     case .rejected(let reason): reason.message
     case .unexpectedHandshake: "The host returned an unexpected handshake response."
     }
@@ -145,8 +152,9 @@ actor ClientTransport {
 
   init(
     inputSendInterval: Duration = .milliseconds(16),
+    bonjourServiceType: String? = nil,
     handshakeResponseHook: (@Sendable (HostMessage) async -> Void)? = nil,
-    runBrowser: @escaping ClientBrowserRunner = runBonjourBrowser,
+    runBrowser: ClientBrowserRunner? = nil,
     controlSender: @escaping ClientControlSender = { connection, message in
       try await connection.send(message)
     }
@@ -155,7 +163,7 @@ actor ClientTransport {
     clock = AnyClock(continuousClock)
     self.inputSendInterval = max(inputSendInterval, .milliseconds(1))
     self.handshakeResponseHook = handshakeResponseHook
-    self.runBrowser = runBrowser
+    self.runBrowser = runBrowser ?? bonjourBrowserRunner(serviceType: bonjourServiceType)
     self.controlSender = controlSender
   }
 

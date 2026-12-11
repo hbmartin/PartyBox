@@ -176,7 +176,7 @@ Stop and file a blocker if any step fails.
 - [ ] **JOIN-04 — Sequential joins:** Start a fresh lobby with one phone connected and no bots.
   Join phones two through eight. Seat numbers follow join order, and colors/marks remain distinguishable.
 - [ ] **JOIN-05 — Full-room rejection:** Attempt to join a ninth phone. It receives `CAN'T JOIN` and
-  `This PartyBox already has 8 controllers.` Existing players remain unaffected.
+  `This host already has 8 controllers.` Existing players remain unaffected.
 - [ ] **JOIN-06 — Player loses connection:** Interrupt one phone’s network connection. Keep that phone
   offline until its seat shows `OPEN` after the 15-second grace period and another controller takes it.
 - [ ] **JOIN-07 — Captain loses connection:** With another player connected in the lobby, interrupt the
