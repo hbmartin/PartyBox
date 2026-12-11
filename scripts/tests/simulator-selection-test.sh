@@ -6,7 +6,7 @@ if [[ $(uname -s) == Darwin ]]; then bash "$scripts_dir/tests/xcode-deployment-f
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
 checkout="$tmp_dir/fixture checkout"
-mkdir -p "$checkout/scripts/tests" "$checkout/PartyBox.xcodeproj" "$checkout/PartyNet" "$tmp_dir/bin" "$tmp_dir/sdks"
+mkdir -p "$checkout/scripts/tests" "$checkout/PartyBox.xcodeproj" "$checkout/PartyKit" "$tmp_dir/bin" "$tmp_dir/sdks"
 cp "$scripts_dir/verify.sh" "$scripts_dir/create-verification-simulator.sh" \
     "$scripts_dir/select-verification-runtime.jq" "$checkout/scripts/"
 export PATH="$tmp_dir/bin:$PATH" FIXTURE="$tmp_dir" PARTYBOX_ARTIFACT_DIR="$tmp_dir/run label"
@@ -91,7 +91,7 @@ STUB
 cat > "$tmp_dir/bin/swift" <<'STUB'
 #!/bin/bash
 set -eu
-if [[ $1 == package && $2 == --package-path && $3 == "$FIXTURE/fixture checkout/PartyNet" && $4 == dump-package ]]; then
+if [[ $1 == package && $2 == --package-path && $3 == "$FIXTURE/fixture checkout/PartyKit" && $4 == dump-package ]]; then
     cat "$FIXTURE/package.json"
     exit
 fi
@@ -286,7 +286,7 @@ if bash "$checkout/scripts/create-verification-simulator.sh" tvOS > "$tmp_dir/st
 fi
 grep -Fxq 'No eligible Apple TV simulator for tvOS 27.1 or later.' "$tmp_dir/stderr" || fail 'Standalone tvOS did not use the Normal floor'
 echo '{"platforms":[]}' > "$tmp_dir/package.json"
-expect_preflight_failure 'Cannot resolve TVOS_DEPLOYMENT_TARGET for PartyNet (Debug, appletvsimulator).'
+expect_preflight_failure 'Cannot resolve TVOS_DEPLOYMENT_TARGET for PartyKit (Debug, appletvsimulator).'
 
 jq 'del(.Debug["PartyBox Controller"].IPHONEOS_DEPLOYMENT_TARGET)' "$tmp_dir/original-settings" > "$settings"
 expect_preflight_failure 'Cannot resolve IPHONEOS_DEPLOYMENT_TARGET for PartyBox Controller (Debug, iphonesimulator).'

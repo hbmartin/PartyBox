@@ -98,8 +98,9 @@ cd PartyBox
 open PartyBox.xcodeproj
 ```
 
-There is **no `.xcworkspace`** — open the `.xcodeproj` directly. `PartyNet` is a local Swift package
-referenced from the project, so it builds as part of the project; you never need to open it separately.
+There is **no `.xcworkspace`** — open the `.xcodeproj` directly. `PartyNet` and `PartyKit` are local
+Swift packages referenced from the project, so they build as part of the project; you never need to
+open them separately.
 
 On first open, Xcode resolves packages. If it stalls, force it with
 **File ▸ Packages ▸ Resolve Package Versions**, or from the terminal:
@@ -114,10 +115,12 @@ You should see these schemes:
 PartyBox              ← the host app (tvOS + macOS)
 PartyBox Controller   ← the PartyPad iPhone app
 partybox-fault        ┐
-partyload             ├ PartyNet test tools, not needed for a normal party
+partyload             ├ PartyNet transport and test tools, not needed for a normal party
 PartyNet              │
 PartyNetTestSupport   ┘
-PartyGames            ← headlessly tested game library used by the host
+PartyBoxCore          ┐
+PartyGameRuntime      ├ PartyKit app protocol, game runtime, and headlessly tested games
+PartyGames            ┘
 ```
 
 Repo layout, briefly:
@@ -126,7 +129,8 @@ Repo layout, briefly:
 |---|---|
 | `PartyBox/` | Host app: SwiftUI screens, coordinator, and host collaborators |
 | `PartyBox Controller/` | iPhone app: `ContentView.swift`, `ControllerCoordinator.swift` |
-| `PartyNet/` | Local SPM package — shared transport, protocol, runtime, and `PartyGames` |
+| `PartyNet/` | Local SPM package — shared transport and wire protocol, plus the fault rig and load tools |
+| `PartyKit/` | Local SPM package — `PartyBoxCore`, `PartyGameRuntime`, and `PartyGames` |
 | `PartyFault/` | Standalone generic fault-proxy package; its CLI is named `partyfault` |
 | `Config/` | The two hand-maintained Info.plists (Bonjour + Local Network strings) |
 | `scripts/verify.sh` | The automated verification suite (not needed to play) |

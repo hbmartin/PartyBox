@@ -154,6 +154,8 @@ normal() {
     run_logged golden-recording-safety /bin/bash "$ROOT_DIR/scripts/tests/record-goldens-test.sh"
     run_logged partynet-tests swift test --package-path "$ROOT_DIR/PartyNet"
     run_logged partynet-release-tests swift test --package-path "$ROOT_DIR/PartyNet" -c release
+    run_logged partykit-tests swift test --package-path "$ROOT_DIR/PartyKit"
+    run_logged partykit-release-tests swift test --package-path "$ROOT_DIR/PartyKit" -c release
     run_logged partyfault-tests swift test --package-path "$ROOT_DIR/PartyFault"
 
     run_xcode macos-normal -project "$PROJECT" -scheme PartyBox -testPlan PartyBox-Normal \
@@ -166,8 +168,8 @@ normal() {
     # Xcode's project test-plan picker does not expose test targets from the
     # local Swift package. Run its generated package scheme on tvOS explicitly.
     (
-        cd "$ROOT_DIR/PartyNet"
-        run_xcode tvos-partygames -scheme PartyNet-Package \
+        cd "$ROOT_DIR/PartyKit"
+        run_xcode tvos-partygames -scheme PartyKit-Package \
             -destination "$TVOS_DESTINATION" \
             -only-testing:PartyGamesTests \
             -resultBundlePath "$ARTIFACT_DIR/tvos-partygames.xcresult" test
@@ -193,12 +195,14 @@ normal() {
     run_xcode release-ios -project "$PROJECT" -scheme "PartyBox Controller" \
         -configuration Release -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build
     run_logged partynet-release swift build --package-path "$ROOT_DIR/PartyNet" -c release
+    run_logged partykit-release swift build --package-path "$ROOT_DIR/PartyKit" -c release
     run_logged partyfault-release swift build --package-path "$ROOT_DIR/PartyFault" -c release
 }
 
 asan() {
     ensure_ios_destination
     run_logged partynet-asan swift test --package-path "$ROOT_DIR/PartyNet" --sanitize address
+    run_logged partykit-asan swift test --package-path "$ROOT_DIR/PartyKit" --sanitize address
     run_xcode macos-asan -project "$PROJECT" -scheme PartyBox -testPlan PartyBox-ASan \
         -destination "${PARTYBOX_MACOS_DESTINATION:-platform=macOS}" \
         -resultBundlePath "$ARTIFACT_DIR/macos-asan.xcresult" test
@@ -210,6 +214,7 @@ asan() {
 tsan() {
     ensure_ios_destination
     run_logged partynet-tsan swift test --package-path "$ROOT_DIR/PartyNet" --sanitize thread
+    run_logged partykit-tsan swift test --package-path "$ROOT_DIR/PartyKit" --sanitize thread
     run_xcode macos-tsan -project "$PROJECT" -scheme PartyBox -testPlan PartyBox-TSan \
         -destination "${PARTYBOX_MACOS_DESTINATION:-platform=macOS}" \
         -resultBundlePath "$ARTIFACT_DIR/macos-tsan.xcresult" test
@@ -234,6 +239,7 @@ soak() {
 
     for iteration in $(seq 1 "$iterations"); do
         run_logged "partynet-soak-$iteration" swift test --package-path "$ROOT_DIR/PartyNet"
+        run_logged "partykit-soak-$iteration" swift test --package-path "$ROOT_DIR/PartyKit"
     done
     run_logged partyload-stable "$ROOT_DIR/PartyNet/.build/debug/partyload" \
         --address "$FAULT_ADDRESS" --control-address "$CONTROL_ADDRESS" \

@@ -26,7 +26,7 @@ while IFS= read -r changed_path; do
         *.md|*.markdown|Documentation/*|Docs/*|docs/*)
             continue
             ;;
-        PartyBox/*|PartyBox\ Controller/*|PartyBoxTests/*|PartyBoxUITests/*|PartyBox\ ControllerTests/*|PartyBox\ ControllerUITests/*|PartyNet/*|Config/*|TestPlans/*|scripts/*|PartyBox.xcodeproj/*|.codex/*|.github/*|.gitignore|*.xcconfig)
+        PartyBox/*|PartyBox\ Controller/*|PartyBoxTests/*|PartyBoxUITests/*|PartyBox\ ControllerTests/*|PartyBox\ ControllerUITests/*|PartyNet/*|PartyKit/*|Config/*|TestPlans/*|scripts/*|PartyBox.xcodeproj/*|.codex/*|.github/*|.gitignore|*.xcconfig)
             printf '%s\n' "$changed_path" >>"$relevant_file"
             ;;
     esac
@@ -41,11 +41,11 @@ fi
 fingerprint="$({
     git -C "$repo_root" diff --binary HEAD -- \
         PartyBox 'PartyBox Controller' PartyBoxTests PartyBoxUITests \
-        'PartyBox ControllerTests' 'PartyBox ControllerUITests' PartyNet Config TestPlans scripts \
+        'PartyBox ControllerTests' 'PartyBox ControllerUITests' PartyNet PartyKit Config TestPlans scripts \
         PartyBox.xcodeproj .codex .github .gitignore '*.xcconfig'
     git -C "$repo_root" ls-files --others --exclude-standard -- \
         PartyBox 'PartyBox Controller' PartyBoxTests PartyBoxUITests \
-        'PartyBox ControllerTests' 'PartyBox ControllerUITests' PartyNet Config TestPlans scripts \
+        'PartyBox ControllerTests' 'PartyBox ControllerUITests' PartyNet PartyKit Config TestPlans scripts \
         PartyBox.xcodeproj .codex .github .gitignore '*.xcconfig' \
         | while IFS= read -r changed_path; do
             printf '%s\0' "$changed_path"

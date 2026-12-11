@@ -15,7 +15,7 @@ if (( $# > 1 )); then
 fi
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-games_fixtures="$ROOT_DIR/PartyNet/Tests/PartyGamesTests/Fixtures"
+games_fixtures="$ROOT_DIR/PartyKit/Tests/PartyGamesTests/Fixtures"
 host_fixtures="$ROOT_DIR/PartyBoxTests/Fixtures"
 record_root=""
 stage_tag=""
@@ -341,7 +341,7 @@ check_candidate_set() {
 }
 
 env PARTYBOX_GOLDEN_OUTPUT_DIR="$games_output" \
-    swift test --package-path "$ROOT_DIR/PartyNet" --filter ControllerScreenGoldenTests \
+    swift test --package-path "$ROOT_DIR/PartyKit" --filter ControllerScreenGoldenTests \
     9>&- >"$record_root/games.log" 2>&1 || {
         tail -80 "$record_root/games.log" >&2
         exit 1
@@ -387,7 +387,7 @@ sync_json_set "$host_output" "$host_fixtures" "$host_candidate_manifest"
 abort_if_signalled
 
 verify_fixtures PartyGames "$record_root/games-verification.log" \
-    swift test --package-path "$ROOT_DIR/PartyNet" --filter ControllerScreenGoldenTests
+    swift test --package-path "$ROOT_DIR/PartyKit" --filter ControllerScreenGoldenTests
 abort_if_signalled
 verify_fixtures PartyBox "$record_root/host-verification.log" \
     xcodebuild -project "$ROOT_DIR/PartyBox.xcodeproj" -scheme PartyBox \

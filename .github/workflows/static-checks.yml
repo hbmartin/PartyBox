@@ -46,5 +46,5 @@ jobs:
 
       - name: Explain platform coverage
         run: >-
-          echo "Changes to PartyNet or its test workflow also run Swift package tests on hosted macOS.
+          echo "Changes to PartyNet, PartyKit, or their test workflow also run Swift package tests on hosted macOS.
           The full transport suite and Apple app and simulator tests run through scripts/verify.sh normal on a development Mac."

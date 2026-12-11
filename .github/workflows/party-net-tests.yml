@@ -4,12 +4,14 @@ on:
   pull_request:
     paths:
       - 'PartyNet/**'
+      - 'PartyKit/**'
       - '.github/workflows/party-net-tests.yml'
   push:
     branches:
       - main
     paths:
       - 'PartyNet/**'
+      - 'PartyKit/**'
       - '.github/workflows/party-net-tests.yml'
 
 permissions:
@@ -17,13 +19,16 @@ permissions:
 
 jobs:
   swift-tests:
-    name: Gameplay and protocol regressions on macOS
+    name: Protocol and gameplay regressions on macOS
     runs-on: macos-26
     timeout-minutes: 20
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - name: Run gameplay and protocol regressions
+      - name: Run transport and protocol regressions
         # Run the timing-sensitive transport integration suite with scripts/verify.sh on a development Mac.
         run: swift test --package-path PartyNet --no-parallel --skip NetworkIntegrationTests
+      - name: Run gameplay and app-protocol regressions
+        # PartyKit depends on PartyNet by local path, so a change to either package reruns both.
+        run: swift test --package-path PartyKit --no-parallel

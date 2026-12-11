@@ -26,7 +26,7 @@ fail() { echo "$*" >&2; exit 1; }
 make_case() {
     local root="$test_root/$1"
     mkdir -p "$root/scripts" "$root/bin" "$root/tmp" \
-        "$root/PartyNet/Tests/PartyGamesTests/Fixtures" "$root/PartyBoxTests/Fixtures"
+        "$root/PartyKit/Tests/PartyGamesTests/Fixtures" "$root/PartyBoxTests/Fixtures"
     git -C "$root" init --quiet --template=
     if [[ "$1" == double_signal_cleanup_entry || "$1" == before_backup_check_signal ]]; then
         awk -v scenario="$1" '{ print }
@@ -39,7 +39,7 @@ make_case() {
     else
         "$real_cp" "$source_script" "$root/scripts/record-goldens.sh"
     fi
-    printf '{"original":"games"}\n' >"$root/PartyNet/Tests/PartyGamesTests/Fixtures/game.json"
+    printf '{"original":"games"}\n' >"$root/PartyKit/Tests/PartyGamesTests/Fixtures/game.json"
     printf '{"original":"host"}\n' >"$root/PartyBoxTests/Fixtures/unavailable-screen.json"
 
     cat >"$root/bin/swift" <<'SH'
@@ -76,7 +76,7 @@ else
         || "$STUB_SCENARIO" == staging_delete_fail ]]; then
         case_root="$(cd "$(dirname "$0")/.." && pwd)"
         for scratch in "$TMPDIR"/partybox-goldens.*; do
-            touch "$case_root/PartyNet/Tests/PartyGamesTests/Fixtures/.partybox-fixture.${scratch##*/}.probe"
+            touch "$case_root/PartyKit/Tests/PartyGamesTests/Fixtures/.partybox-fixture.${scratch##*/}.probe"
             if [[ "$STUB_SCENARIO" == staging_delete_fail ]]; then
                 touch "$case_root/PartyBoxTests/Fixtures/.partybox-fixture.${scratch##*/}.probe"
             fi
@@ -296,9 +296,9 @@ assert_content() {
 
 assert_original() {
     local root=$1
-    assert_content "$root/PartyNet/Tests/PartyGamesTests/Fixtures/game.json" '{"original":"games"}'
+    assert_content "$root/PartyKit/Tests/PartyGamesTests/Fixtures/game.json" '{"original":"games"}'
     assert_content "$root/PartyBoxTests/Fixtures/unavailable-screen.json" '{"original":"host"}'
-    [[ ! -e "$root/PartyNet/Tests/PartyGamesTests/Fixtures/new-game.json" ]] || fail "Unexpected new game fixture"
+    [[ ! -e "$root/PartyKit/Tests/PartyGamesTests/Fixtures/new-game.json" ]] || fail "Unexpected new game fixture"
     [[ ! -e "$root/PartyBoxTests/Fixtures/new-host.json" ]] || fail "Unexpected new host fixture"
 }
 
@@ -316,7 +316,7 @@ assert_no_temp() {
 
 assert_no_staging() {
     local root=$1
-    local -a staged=("$root/PartyNet/Tests/PartyGamesTests/Fixtures"/.partybox-fixture.* \
+    local -a staged=("$root/PartyKit/Tests/PartyGamesTests/Fixtures"/.partybox-fixture.* \
         "$root/PartyBoxTests/Fixtures"/.partybox-fixture.*)
     [[ ${#staged[@]} -eq 0 ]] || fail "Golden fixture staging files remain: ${staged[*]}"
 }
@@ -375,8 +375,8 @@ grep -F 'Golden backup verification failed' "$root/run.log" >/dev/null || fail "
 
 root="$test_root/set_change"
 expect_status "$root" set_change 0 --allow-set-change
-assert_content "$root/PartyNet/Tests/PartyGamesTests/Fixtures/new-game.json" '{"candidate":"new-game"}'
-[[ ! -e "$root/PartyNet/Tests/PartyGamesTests/Fixtures/game.json" ]] || fail "Removed game fixture remains"
+assert_content "$root/PartyKit/Tests/PartyGamesTests/Fixtures/new-game.json" '{"candidate":"new-game"}'
+[[ ! -e "$root/PartyKit/Tests/PartyGamesTests/Fixtures/game.json" ]] || fail "Removed game fixture remains"
 assert_content "$root/PartyBoxTests/Fixtures/unavailable-screen.json" '{"candidate":"host"}'
 assert_no_backups "$root"
 assert_no_temp "$root"
@@ -430,7 +430,7 @@ if signal_catchable INT; then
     root="$test_root/cleanup_int"
     expect_status "$root" cleanup_int 130
     assert_backup "$root" safe
-    assert_content "$root/PartyNet/Tests/PartyGamesTests/Fixtures/game.json" '{"candidate":"game"}'
+    assert_content "$root/PartyKit/Tests/PartyGamesTests/Fixtures/game.json" '{"candidate":"game"}'
     assert_no_temp "$root"
     assert_no_staging "$root"
     grep -F 'Fixture restoration interrupted.' "$root/run.log" >/dev/null || fail "SIGINT during restoration was not reported"
@@ -459,7 +459,7 @@ assert_no_temp "$root"
 make_case broken_stderr_log_unwritable
 root="$test_root/broken_stderr_log_unwritable"
 expect_status "$root" broken_stderr_log_unwritable 1
-assert_content "$root/PartyNet/Tests/PartyGamesTests/Fixtures/game.json" '{"candidate":"game"}'
+assert_content "$root/PartyKit/Tests/PartyGamesTests/Fixtures/game.json" '{"candidate":"game"}'
 assert_no_temp "$root"
 assert_no_staging "$root"
 backups=("$root/.git/partybox-goldens/golden-backups"/partybox-goldens.*)
@@ -474,9 +474,9 @@ grep -F 'Earlier failure context' "${backups[0]}/recovery.log" >/dev/null || fai
 
 make_case empty_backup
 root="$test_root/empty_backup"
-"$real_rm" "$root/PartyNet/Tests/PartyGamesTests/Fixtures/game.json"
+"$real_rm" "$root/PartyKit/Tests/PartyGamesTests/Fixtures/game.json"
 expect_status "$root" empty_backup 1 --allow-set-change
-remaining_fixtures=("$root/PartyNet/Tests/PartyGamesTests/Fixtures"/*.json)
+remaining_fixtures=("$root/PartyKit/Tests/PartyGamesTests/Fixtures"/*.json)
 [[ ${#remaining_fixtures[@]} -eq 0 ]] || fail "Expected the original empty fixture set"
 assert_content "$root/PartyBoxTests/Fixtures/unavailable-screen.json" '{"original":"host"}'
 assert_no_backups "$root"
@@ -505,8 +505,8 @@ for scenario in backup_disappears backup_incomplete; do
     make_case "$scenario"
     root="$test_root/$scenario"
     expect_status "$root" "$scenario" 1 --allow-set-change
-    assert_content "$root/PartyNet/Tests/PartyGamesTests/Fixtures/new-game.json" '{"candidate":"new-game"}'
-    [[ ! -e "$root/PartyNet/Tests/PartyGamesTests/Fixtures/game.json" ]] || fail "Restore changed fixtures without an intact backup"
+    assert_content "$root/PartyKit/Tests/PartyGamesTests/Fixtures/new-game.json" '{"candidate":"new-game"}'
+    [[ ! -e "$root/PartyKit/Tests/PartyGamesTests/Fixtures/game.json" ]] || fail "Restore changed fixtures without an intact backup"
     assert_content "$root/PartyBoxTests/Fixtures/unavailable-screen.json" '{"candidate":"host"}'
     grep -F 'Golden backup missing or incomplete' "$root/run.log" >/dev/null || fail "Missing backup was not reported"
     assert_no_temp "$root"
@@ -517,7 +517,7 @@ make_case games_restore_copy_fail
 root="$test_root/games_restore_copy_fail"
 expect_status "$root" games_restore_copy_fail 1
 assert_backup "$root"
-assert_content "$root/PartyNet/Tests/PartyGamesTests/Fixtures/game.json" '{"candidate":"game"}'
+assert_content "$root/PartyKit/Tests/PartyGamesTests/Fixtures/game.json" '{"candidate":"game"}'
 assert_content "$root/PartyBoxTests/Fixtures/unavailable-screen.json" '{"original":"host"}'
 assert_no_temp "$root"
 assert_no_staging "$root"
@@ -529,7 +529,7 @@ fi
 
 # A quick-check by size and mtime would accept both of these different files.
 backups=("$root/.git/partybox-goldens/golden-backups"/partybox-goldens.*)
-games="$root/PartyNet/Tests/PartyGamesTests/Fixtures"
+games="$root/PartyKit/Tests/PartyGamesTests/Fixtures"
 host="$root/PartyBoxTests/Fixtures"
 printf '{"original":"other"}\n' >"$games/game.json"
 touch -r "${backups[0]}/backup-games/game.json" "$games/game.json"
@@ -557,7 +557,7 @@ make_case host_restore_copy_fail
 root="$test_root/host_restore_copy_fail"
 expect_status "$root" host_restore_copy_fail 1
 assert_backup "$root"
-assert_content "$root/PartyNet/Tests/PartyGamesTests/Fixtures/game.json" '{"original":"games"}'
+assert_content "$root/PartyKit/Tests/PartyGamesTests/Fixtures/game.json" '{"original":"games"}'
 assert_content "$root/PartyBoxTests/Fixtures/unavailable-screen.json" '{"candidate":"host"}'
 assert_no_temp "$root"
 assert_no_staging "$root"
@@ -566,7 +566,7 @@ make_case host_restore_rm_fail
 root="$test_root/host_restore_rm_fail"
 expect_status "$root" host_restore_rm_fail 1 --allow-set-change
 assert_backup "$root"
-assert_content "$root/PartyNet/Tests/PartyGamesTests/Fixtures/game.json" '{"original":"games"}'
+assert_content "$root/PartyKit/Tests/PartyGamesTests/Fixtures/game.json" '{"original":"games"}'
 assert_content "$root/PartyBoxTests/Fixtures/unavailable-screen.json" '{"original":"host"}'
 assert_content "$root/PartyBoxTests/Fixtures/new-host.json" '{"candidate":"new-host"}'
 assert_no_temp "$root"
@@ -599,7 +599,7 @@ grep -F 'Fixture restoration interrupted.' "$root/run.log" >/dev/null || fail "C
 make_case incomplete_backup_signal
 root="$test_root/incomplete_backup_signal"
 expect_status "$root" incomplete_backup_signal 143
-assert_content "$root/PartyNet/Tests/PartyGamesTests/Fixtures/game.json" '{"candidate":"game"}'
+assert_content "$root/PartyKit/Tests/PartyGamesTests/Fixtures/game.json" '{"candidate":"game"}'
 grep -Fq 'Golden backup missing or incomplete' "$root/run.log" || fail "Incomplete backup was not reported"
 assert_no_restore_commands "$root"
 assert_no_temp "$root"
@@ -616,7 +616,7 @@ assert_no_staging "$root"
 make_case before_backup_check_signal
 root="$test_root/before_backup_check_signal"
 expect_status "$root" before_backup_check_signal 143
-assert_content "$root/PartyNet/Tests/PartyGamesTests/Fixtures/game.json" '{"candidate":"game"}'
+assert_content "$root/PartyKit/Tests/PartyGamesTests/Fixtures/game.json" '{"candidate":"game"}'
 assert_content "$root/PartyBoxTests/Fixtures/unavailable-screen.json" '{"candidate":"host"}'
 grep -Fq 'Backup integrity could not be confirmed' "$root/run.log" || fail "Unconfirmed backup was not reported"
 backups=("$root/.git/partybox-goldens/golden-backups"/partybox-goldens.*)
@@ -650,7 +650,7 @@ backups=("$root/.git/partybox-goldens/golden-backups"/partybox-goldens.*)
 cleanup_command="$(sed -n 's/^  \(find .*\)$/\1/p' "$root/run.log")"
 [[ -n "$cleanup_command" ]] || fail "Staging-only cleanup command not reported"
 grep -Fxq "  $cleanup_command" "${backups[0]}/recovery.log" || fail "Staging-only cleanup command not saved"
-current_stages=("$root/PartyNet/Tests/PartyGamesTests/Fixtures"/.partybox-fixture.partybox-goldens.* \
+current_stages=("$root/PartyKit/Tests/PartyGamesTests/Fixtures"/.partybox-fixture.partybox-goldens.* \
     "$root/PartyBoxTests/Fixtures"/.partybox-fixture.partybox-goldens.*)
 [[ ${#current_stages[@]} -eq 2 ]] || fail "Expected both fixtures' staging files to remain"
 cleanup_shell=/bin/bash
@@ -665,7 +665,7 @@ assert_original "$root"
 make_case broken_stdout
 root="$test_root/broken_stdout"
 expect_status "$root" broken_stdout 0
-assert_content "$root/PartyNet/Tests/PartyGamesTests/Fixtures/game.json" '{"candidate":"game"}'
+assert_content "$root/PartyKit/Tests/PartyGamesTests/Fixtures/game.json" '{"candidate":"game"}'
 assert_content "$root/PartyBoxTests/Fixtures/unavailable-screen.json" '{"candidate":"host"}'
 assert_no_backups "$root"
 assert_no_temp "$root"
@@ -674,7 +674,7 @@ assert_no_staging "$root"
 make_case normal
 root="$test_root/normal"
 expect_status "$root" normal 0
-assert_content "$root/PartyNet/Tests/PartyGamesTests/Fixtures/game.json" '{"candidate":"game"}'
+assert_content "$root/PartyKit/Tests/PartyGamesTests/Fixtures/game.json" '{"candidate":"game"}'
 assert_content "$root/PartyBoxTests/Fixtures/unavailable-screen.json" '{"candidate":"host"}'
 assert_no_backups "$root"
 assert_no_temp "$root"
@@ -693,7 +693,7 @@ expect_status "$root" normal 0
 make_case crash_after_install
 root="$test_root/crash_after_install"
 expect_status "$root" crash_after_install 137
-games="$root/PartyNet/Tests/PartyGamesTests/Fixtures"
+games="$root/PartyKit/Tests/PartyGamesTests/Fixtures"
 host="$root/PartyBoxTests/Fixtures"
 backups=("$root/.git/partybox-goldens/golden-backups"/partybox-goldens.*)
 [[ ${#backups[@]} -eq 1 ]] || fail "Forced termination did not retain a backup"
@@ -730,7 +730,7 @@ root="$test_root/clean_while_locked"
 scratch="$test_root/clean-scratch"
 mkdir -p "$scratch" "$root/.verification"
 touch "$root/.verification/clean-me" "$root/run.log"
-git -C "$root" add --force -- scripts bin PartyNet PartyBoxTests run.log
+git -C "$root" add --force -- scripts bin PartyKit PartyBoxTests run.log
 TEST_SCRATCH_DIR="$scratch" expect_status "$root" clean_while_locked 76
 assert_content "$scratch/lock-checks" 'after-clean'
 assert_original "$root"
@@ -739,7 +739,7 @@ assert_no_backups "$root"
 make_case linked_worktree
 root="$test_root/linked_worktree"
 other="$test_root/linked-checkout"
-git -C "$root" add --force -- scripts bin PartyNet PartyBoxTests
+git -C "$root" add --force -- scripts bin PartyKit PartyBoxTests
 git -C "$root" -c user.name=PartyBox -c user.email=partybox@example.invalid \
     -c commit.gpgsign=false -c core.hooksPath=/dev/null \
     commit --quiet -m 'Create checkout for recording test'
@@ -748,7 +748,7 @@ mkdir "$other/tmp"
 LINKED_TEST_WORKTREE="$other" expect_status "$root" linked_worktree 76
 other_git_dir="$(git -C "$other" rev-parse --absolute-git-dir)"
 [[ -f "$other_git_dir/partybox-goldens/record-goldens.lock" ]] || fail "Missing linked worktree lock"
-assert_content "$other/PartyNet/Tests/PartyGamesTests/Fixtures/game.json" '{"candidate":"game"}'
+assert_content "$other/PartyKit/Tests/PartyGamesTests/Fixtures/game.json" '{"candidate":"game"}'
 assert_content "$other/PartyBoxTests/Fixtures/unavailable-screen.json" '{"candidate":"host"}'
 assert_original "$root"
 assert_no_backups "$root"
