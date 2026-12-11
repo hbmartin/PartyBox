@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import select
+import shutil
 import signal
 import subprocess
 import sys
@@ -93,10 +94,24 @@ signal.signal(signal.SIGTERM, stop)
 print(f"test started {os.getpid()}", flush=True)
 time.sleep(60)
 """
+PRINT_LONG_LOG = """
+for line in range(3000):
+    print(f"test output line {line:04d} " + "." * 40)
+print("FINAL SUMMARY", flush=True)
+"""
+SCAN_WARNING = "could not list session processes"
 
 
 def watchdog(seconds, *command):
     return [sys.executable, str(WATCHDOG), "probe", str(seconds), *command]
+
+
+def ps_shim(directory, body):
+    """Put a `ps` first on PATH that runs the shell body, where $PS names the real ps."""
+    shim = Path(directory) / "ps"
+    shim.write_text(f'#!/bin/sh\nPS="{shutil.which("ps")}"\n{body}\n')
+    shim.chmod(0o755)
+    return dict(os.environ, PATH=f"{directory}:{os.environ['PATH']}")
 
 
 def is_running(pid):
@@ -127,9 +142,10 @@ class WatchdogTests(unittest.TestCase):
                 proc.kill()
                 proc.wait()
 
-    def read_line(self, proc, prefix):
-        self.assertTrue(select.select([proc.stdout], [], [], 3)[0], "missing live test output")
-        line = proc.stdout.readline()
+    def read_line(self, proc, prefix, stream=None):
+        stream = stream or proc.stdout
+        self.assertTrue(select.select([stream], [], [], 3)[0], f"missing live output {prefix!r}")
+        line = stream.readline()
         self.assertTrue(line.startswith(prefix), line)
         return line.split()
 
@@ -233,11 +249,8 @@ class WatchdogTests(unittest.TestCase):
 
     def test_failed_process_scan_preserves_status_and_stops_known_group(self):
         with tempfile.TemporaryDirectory() as directory:
-            ps = Path(directory) / "ps"
-            ps.write_text("#!/bin/sh\nexit 1\n")
-            ps.chmod(0o755)
-            env = dict(os.environ, PATH=f"{directory}:{os.environ['PATH']}")
-            warning = "could not list session processes"
+            env = ps_shim(directory, "exit 1")
+            warning = SCAN_WARNING
 
             result = subprocess.run(
                 watchdog(10, sys.executable, "-c", "raise SystemExit(7)"),
@@ -255,6 +268,63 @@ class WatchdogTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 143, stderr)
             self.assertEqual(stderr.count(warning), 1, stderr)
             self.assert_stopped(child)
+
+    def test_slow_process_scan_still_kills_separate_group(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = ps_shim(directory, 'sleep 0.3\nexec "$PS" "$@"')
+            proc = self.start_watchdog(
+                1, sys.executable, "-c", SPAWN_CHILD, HANG_IN_SEPARATE_GROUP, "ignore", env=env,
+            )
+            child = self.track_process(int(self.read_line(proc, "test started ")[-1]))
+            _, stderr = proc.communicate(timeout=15)
+            self.assertEqual(proc.returncode, 124, stderr)
+            self.assertIn("probe exceeded its 1-second deadline", stderr)
+            self.assertNotIn(SCAN_WARNING, stderr)
+            self.assert_stopped(child)
+
+    def test_scan_failure_keeps_stopping_groups_already_found(self):
+        with tempfile.TemporaryDirectory() as directory:
+            listed = Path(directory) / "listed"
+            # Only the first scan succeeds, after the helper has its own process group.
+            env = ps_shim(directory, f'[ -e "{listed}" ] && exit 1\n: > "{listed}"\nexec "$PS" "$@"')
+            proc = self.start_watchdog(
+                10, sys.executable, "-c", LEAVE_HELPER_ON_TERMINAL, HANG_IN_SEPARATE_GROUP, "", "ignore",
+                env=env,
+            )
+            stdout, stderr = proc.communicate(timeout=20)
+            helper = next(
+                int(line.split()[-1]) for line in stdout.splitlines()
+                if line.startswith("command and helper ")
+            )
+            self.track_process(helper)
+            self.assertEqual(proc.returncode, 3, stderr)
+            self.assertEqual(stderr.count(SCAN_WARNING), 1, stderr)
+            self.assertIn("probe exited with status 3 but left processes running; stopped them", stderr)
+            self.assert_stopped(helper)
+
+    def test_signal_during_cleanup_keeps_timeout(self):
+        proc = self.start_watchdog(
+            1, sys.executable, "-c", SPAWN_CHILD, HANG_IN_SEPARATE_GROUP, "ignore",
+        )
+        child = self.track_process(int(self.read_line(proc, "test started ")[-1]))
+        # The timeout is reported before cleanup starts, so the signal lands during cleanup.
+        self.read_line(proc, "probe exceeded its 1-second deadline", stream=proc.stderr)
+        proc.send_signal(signal.SIGINT)
+        _, stderr = proc.communicate(timeout=12)
+        self.assertEqual(proc.returncode, 124, stderr)
+        self.assert_stopped(child)
+
+    def test_slow_log_reader_keeps_entire_log(self):
+        proc = self.start_watchdog(30, sys.executable, "-c", PRINT_LONG_LOG)
+        stdout = proc.stdout.fileno()
+        chunks = []
+        while chunk := os.read(stdout, 1024):
+            chunks.append(chunk)
+            time.sleep(0.02)
+        self.assertEqual(proc.wait(timeout=10), 0, proc.stderr.read())
+        lines = b"".join(chunks).decode().splitlines()
+        self.assertEqual(lines[-1], "FINAL SUMMARY")
+        self.assertEqual(len(lines), 3001)
 
     def test_command_status_survives_child_holding_terminal(self):
         helper_pid = None
