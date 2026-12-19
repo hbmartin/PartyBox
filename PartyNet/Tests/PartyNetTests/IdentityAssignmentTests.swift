@@ -20,6 +20,70 @@ struct IdentityAssignmentTests {
         }
     }
 
+    @Test func localSeatsShareCapacityAndRollbackWithoutTransport() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let failure = WelcomeFailure(failingWelcome: 1)
+            let host = PartyHost(transportFactory: { inputs in
+                HostTransport(inputs: inputs, controlSender: { connection, message in
+                    if case .welcome = message, await failure.shouldFail() { throw CancellationError() }
+                    try await connection.send(message)
+                })
+            })
+            let ids = (0..<8).map { _ in ControllerID() }
+            let rejected = PartyClient(displayName: "Aborted")
+            let admitted = PartyClient(displayName: "Captain", preferredMark: .circle)
+            let updates = host.updates()
+            let port = try await host.start(hostName: "Mixed capacity")
+            try await withAsyncCleanup {
+                for (index, id) in ids.enumerated() {
+                    let seat = host.admitLocalBot(controllerID: id, displayName: "  ", preferredMark: .circle)
+                    #expect(seat == PlayerID(UInt8(index)))
+                    #expect(host.applicationConnectionID(for: PlayerID(UInt8(index))) == nil)
+                }
+                let before = host.players
+                #expect(before.allSatisfy { $0.kind == .bot && $0.isConnected })
+                #expect(before.first?.displayName == "Player 1")
+                #expect(Set(before.map(\.mark)).count == 8)
+                #expect(host.admitLocalBot(controllerID: ControllerID(), displayName: "Extra") == nil)
+                let original = try #require(host.admissionID(for: ids[7]))
+                await rejected.connect(host: "127.0.0.1", port: port)
+                try await waitUntil { host.admissionID(for: ids[7]) == original }
+                #expect(rejected.player == nil)
+                #expect(host.players == before)
+
+                await admitted.connect(host: "127.0.0.1", port: port)
+                try await waitUntil { host.controllerID(for: PlayerID(7)) == admitted.controllerID }
+                #expect(host.players.last?.mark == .circle)
+                #expect(Set(host.players.map(\.mark)).count == 8)
+                #expect(Set(host.players.map(\.id)).count == 8)
+                #expect(host.admissionID(for: ids[7]) == nil)
+                #expect(!host.removeLocalBot(controllerID: admitted.controllerID))
+                #expect(!host.removeLocalBot(controllerID: ids[7]))
+                #expect(host.removeLocalBot(controllerID: ids[2]))
+                #expect(host.admitLocalBot(controllerID: ids[2], displayName: "Again") == PlayerID(2))
+                await host.stop()
+                #expect(host.players.isEmpty)
+                #expect(ids.allSatisfy { host.admissionID(for: $0) == nil })
+                #expect(host.admitLocalBot(controllerID: ids[0], displayName: "Late") == nil)
+                var commits: [MembershipCommit] = []
+                for await case .membership(let commit) in updates { commits.append(commit) }
+                try #require(commits.count == 11)
+                #expect(commits[7].members.allSatisfy { $0.isLocal && $0.connectionID == nil })
+                let swap = commits[8]
+                #expect(swap.changes.compactMap(\.displaced).map(\.admissionID) == [original])
+                #expect(swap.members.last?.isLocal == false)
+                #expect(swap.members.last?.connectionID != nil)
+                #expect(commits[10].members[2].admissionID != commits[7].members[2].admissionID)
+            } cleanup: {
+                await rejected.stop()
+                await admitted.stop()
+                await host.stop()
+            }
+        }
+    }
+
     @Test func committedCommandsSurviveTwoSameRosterReplacements() async throws {
         try await withDependencies {
             $0.continuousClock = ContinuousClock()

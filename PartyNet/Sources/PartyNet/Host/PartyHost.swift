@@ -56,6 +56,8 @@ public final class PartyHost {
         var sessionToken: UInt64?
         var isAdmitted: Bool
         var isWelcomedConnection: Bool
+        var isLocal = false
+        var isConnected: Bool { isLocal || (connectionID != nil && isWelcomedConnection) }
         var revision: UUID
         var graceTask: Task<Void, Never>?
     }
@@ -238,6 +240,49 @@ public final class PartyHost {
 
     public func unregisterLocalBot(controllerID: ControllerID) {
         registeredLocalBotIDs.remove(controllerID)
+    }
+
+    /// Allocate an in-process seat in the same table as welcomed and grace-held phones.
+    /// The returned player ID is reusable. Keep the controller ID for retirement.
+    public func admitLocalBot(
+        controllerID: ControllerID, displayName: String, preferredMark: PlayerMark? = nil
+    ) -> PlayerID? {
+        guard port != nil, sessions[controllerID] == nil,
+              !registeredLocalBotIDs.contains(controllerID),
+              !pendingCapacityDisplacements.values.contains(where: { $0.controllerID == controllerID }),
+              let playerID = lowestAvailablePlayerID() else { return nil }
+        let assignment = assignInitialMark(preferred: preferredMark, kind: .bot, playerID: playerID)
+        let bot = PlayerSession(
+            controllerID: controllerID, playerID: playerID,
+            displayName: DisplayName.sanitized(displayName, fallback: "Player \(playerID.rawValue + 1)"),
+            mark: assignment.mark, kind: .bot, connectionID: nil, sessionToken: nil,
+            isAdmitted: true, isWelcomedConnection: false, isLocal: true, revision: UUID()
+        )
+        sessions[controllerID] = bot
+        refreshPlayers()
+        eventHub.yield(.playerJoined(info(for: bot, connected: true)))
+        return playerID
+    }
+
+    @discardableResult
+    public func removeLocalBot(controllerID: ControllerID) -> Bool {
+        let bot: PlayerSession
+        if let current = sessions[controllerID], current.isLocal {
+            sessions.removeValue(forKey: controllerID)
+            bot = current
+        } else if let pending = pendingCapacityDisplacements.first(where: {
+            $0.value.controllerID == controllerID && $0.value.isLocal
+        }) {
+            // Explicit retirement during a delayed welcome cancels restoration.
+            pendingCapacityDisplacements.removeValue(forKey: pending.key)
+            bot = pending.value
+        } else {
+            return false
+        }
+        inputs.remove(bot.playerID)
+        refreshPlayers()
+        eventHub.yield(.playerExpired(info(for: bot, connected: false), controllerID: controllerID))
+        return true
     }
 
     public enum MarkAssignmentResult: Equatable, Sendable {
@@ -498,6 +543,14 @@ public final class PartyHost {
         }
         guard lifecycleGeneration == generation else { return }
 
+        guard sessions[hello.controllerID]?.isLocal != true,
+              !pendingCapacityDisplacements.values.contains(where: {
+                  $0.isLocal && $0.controllerID == hello.controllerID
+              }) else {
+            await transport.respond(to: connectionID, with: .reject(.replaced))
+            return
+        }
+
         let fallbackName: String
         let session: PlayerSession
         let isNewSession: Bool
@@ -678,8 +731,7 @@ public final class PartyHost {
             .filter({
                 $0.value.kind == .bot
                     && $0.value.isAdmitted
-                    && $0.value.isWelcomedConnection
-                    && $0.value.connectionID != nil
+                    && $0.value.isConnected
             })
             .max(by: { $0.value.playerID.rawValue < $1.value.playerID.rawValue }) else {
             return nil
@@ -727,6 +779,10 @@ public final class PartyHost {
 
     private func restorePendingCapacityDisplacement(for controllerID: ControllerID) -> PlayerSession? {
         guard let bot = pendingCapacityDisplacements.removeValue(forKey: controllerID) else {
+            return nil
+        }
+        if bot.isLocal {
+            sessions[bot.controllerID] = bot
             return nil
         }
         guard let connectionID = bot.connectionID,
@@ -1114,14 +1170,14 @@ public final class PartyHost {
                 player.mark = session.mark
                 next.append(HostMember(
                     player: player, controllerID: previous.controllerID,
-                    admissionID: previous.admissionID, connectionID: previous.connectionID
+                    admissionID: previous.admissionID, connectionID: previous.connectionID, isLocal: previous.isLocal
                 ))
                 continue
             }
             next.append(HostMember(
-                player: info(for: session, connected: session.isWelcomedConnection),
+                player: info(for: session, connected: session.isConnected),
                 controllerID: session.controllerID, admissionID: session.admissionID,
-                connectionID: session.isWelcomedConnection ? session.connectionID : nil
+                connectionID: session.isWelcomedConnection ? session.connectionID : nil, isLocal: session.isLocal
             ))
         }
         for bot in pendingCapacityDisplacements.values {
