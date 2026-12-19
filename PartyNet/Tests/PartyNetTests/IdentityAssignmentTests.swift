@@ -195,6 +195,33 @@ struct IdentityAssignmentTests {
         }
     }
 
+    // A command on the same ordered stream marks the end of admission work.
+    // Leave the host running so clients can complete their leave writes during cleanup.
+    private func capacityCommits(
+        _ updates: AsyncStream<HostUpdate>, captain: PartyClient
+    ) async throws -> [MembershipCommit] {
+        let marker = Data("capacity checked".utf8)
+        let sender = captain.controllerID
+        try #require(await captain.sendApplication(marker))
+        return try await withTimeout(.seconds(3), operationName: "waiting for the capacity marker") {
+            var commits: [MembershipCommit] = []
+            for await update in updates {
+                switch update {
+                case .membership(let commit):
+                    commits.append(commit)
+                case .command(let command):
+                    try #require(command.controllerID == sender && command.payload == marker)
+                    return commits
+                case .failure(let reason):
+                    Issue.record("Host failed before capacity marker: \(reason)")
+                    return commits
+                }
+            }
+            Issue.record("Membership stream ended before the capacity marker")
+            return commits
+        }
+    }
+
     @Test func arrivingHumanPreemptsABotWhenTheControllerCapacityIsFull() async throws {
         try await withDependencies {
             $0.continuousClock = ContinuousClock()
@@ -227,9 +254,7 @@ struct IdentityAssignmentTests {
                 #expect(host.players.count { $0.kind == .bot } == 6)
                 #expect(newcomer.player?.kind == .human)
                 let welcome = newcomer.player
-                await host.stop()
-                var commits: [MembershipCommit] = []
-                for await case .membership(let value) in updates { commits.append(value) }
+                let commits = try await capacityCommits(updates, captain: captain)
                 #expect(commits.count == 9)
                 let replacement = try #require(commits.last)
                 #expect(replacement.changes.count == 1)
@@ -285,9 +310,7 @@ struct IdentityAssignmentTests {
                 #expect(host.players.count { $0.kind == .human } == 1)
                 #expect(newcomer.player == nil)
                 let restored = host.players
-                await host.stop()
-                var commits: [MembershipCommit] = []
-                for await case .membership(let value) in updates { commits.append(value) }
+                let commits = try await capacityCommits(updates, captain: captain)
                 #expect(commits.count == PartyNetConstants.maximumControllers)
                 #expect(commits.last?.members.map(\.player) == restored)
             } cleanup: {
