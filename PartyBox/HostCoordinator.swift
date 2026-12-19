@@ -94,10 +94,9 @@ final class HostCoordinator {
         get { records.confirmsHistoryClear }
         set { records.confirmsHistoryClear = newValue }
     }
-    private(set) var captainID: PlayerID? {
-        get { flow.captainID }
-        set { flow.captainID = newValue }
-    }
+    var players: [PlayerInfo] { flow.roster.players }
+    var captainID: PlayerID? { flow.roster.captainID }
+    @ObservationIgnored private var membershipGap = false
     private(set) var readyPlayerIDs: Set<PlayerID> {
         get { flow.readyPlayerIDs }
         set { flow.readyPlayerIDs = newValue }
@@ -239,27 +238,27 @@ final class HostCoordinator {
             )
         }
     }
-    var connectedCount: Int { host.players.filter(\.isConnected).count }
+    var connectedCount: Int { players.filter(\.isConnected).count }
     private var matchReadyPlayers: [PlayerInfo] {
-        host.players.filter { player in
-            guard player.isConnected else { return false }
-            guard player.kind == .bot else { return true }
-            guard let controllerID = host.controllerID(for: player.id) else { return false }
-            return bots[controllerID]?.player?.id == player.id
+        players.filter { player in
+            // A fixture can render a connected player without a welcomed input source.
+            guard player.isConnected, let owner = flow.roster.member(for: player.id),
+                  owner.connectionID != nil else { return false }
+            return player.kind == .human || bots[owner.controllerID]?.player?.id == player.id
         }
     }
     var connectedHumanCount: Int {
-        host.players.filter { $0.isConnected && $0.kind == .human }.count
+        players.filter { $0.isConnected && $0.kind == .human }.count
     }
     var activeBotCount: Int {
-        host.players.filter { $0.isConnected && $0.kind == .bot }.count
+        players.filter { $0.isConnected && $0.kind == .bot }.count
     }
     var currentBotDifficulty: GameBotDifficulty {
         botDirector.difficulty(for: games.indices.contains(menuSelection)
             ? games[menuSelection].descriptor.id : nil)
     }
     var requiredReadyCount: Int { flow.requiredReadyCount(connectedHumanCount: connectedHumanCount) }
-    var readyCount: Int { flow.readyCount(players: host.players) }
+    var readyCount: Int { flow.readyCount(players: players) }
     var canStart: Bool {
         switch phase {
         case .lobby: return connectedCount > 0
@@ -315,7 +314,7 @@ final class HostCoordinator {
             return
         }
 #endif
-        let stream = host.eventStream { [weak self] in
+        let stream = host.updates { [weak self] in
             Task { @MainActor [weak self] in
                 await self?.recoverFromHostEventStreamEnding(generation: generation, cancelConsumer: true)
             }
@@ -528,7 +527,7 @@ final class HostCoordinator {
         // Screenshot fixtures can opt out of navigation caused by stray focus or keyboard events.
         if configuration.freezeScenario { return }
         let context = HostFlow.Context(
-            players: host.players,
+            players: players,
             menuLayout: menuLayout,
             connectedHumanCount: connectedHumanCount,
             cupSetupSelection: cupSetupSelection,
@@ -602,7 +601,7 @@ final class HostCoordinator {
 
     private func reconcileCupParticipants() {
         let current = matchReadyPlayers.compactMap { player -> GameParticipant? in
-            guard let controllerID = host.controllerID(for: player.id) else { return nil }
+            guard let controllerID = flow.roster.controllerID(for: player.id) else { return nil }
             return GameParticipant(player: player, controllerID: controllerID)
         }
         cup.reconcileParticipants(current)
@@ -621,7 +620,7 @@ final class HostCoordinator {
         participants.reserveCapacity(ids.count)
         for id in ids {
             guard let player = playersByID[id],
-                  let controllerID = host.controllerID(for: id) else { return [] }
+                  let controllerID = flow.roster.controllerID(for: id) else { return [] }
             participants.append(GameParticipant(player: player, controllerID: controllerID))
         }
         return participants
@@ -675,60 +674,62 @@ final class HostCoordinator {
         }
     }
 
-    private func handle(_ event: HostEvent, generation: UUID) {
-        guard isStarted, lifecycleGeneration == generation else { return }
+    private func handle(_ event: HostUpdate, generation: UUID) {
+        guard isCurrentLifecycle(generation), !membershipGap else { return }
         switch event {
-        case .rosterChanged(let roster):
-            updateConnectedHumanRoster(roster)
+        case .membership(let commit):
+            guard flow.roster.apply(commit) else {
+                membershipGap = true
+                Task { [weak self] in
+                    await self?.recoverFromHostEventStreamEnding(generation: generation, cancelConsumer: true)
+                }
+                return
+            }
+            for change in commit.changes {
+                if let old = change.previous, old.admissionID != change.current?.admissionID {
+                    expire(old)
+                }
+                guard let member = change.current else { continue }
+                let player = member.player
+                if change.previous?.admissionID != member.admissionID {
+                    turnOrder.joined(player.id)
+                    statusMessage = player.kind == .bot
+                        ? "\(player.displayName) is ready"
+                        : "\(player.displayName) joined"
+                } else if change.previous?.connectionID != member.connectionID {
+                    statusMessage = player.isConnected
+                        ? "\(player.displayName) reconnected"
+                        : "Waiting 15 seconds for \(player.displayName)…"
+                }
+            }
             requestRosterBroadcast()
             requestLayoutBroadcast()
             requestBotReconciliation()
-        case .playerJoined(let player):
-            turnOrder.joined(player.id)
-            if player.kind == .human, let controllerID = host.controllerID(for: player.id) {
-                if !flow.humanConnectionOrder.contains(controllerID) { flow.humanConnectionOrder.append(controllerID) }
-                if captainID == nil { captainID = player.id }
-            }
-            statusMessage = player.kind == .bot
-                ? "\(player.displayName) is ready"
-                : "\(player.displayName) joined"
-            requestLayoutBroadcast()
-        case .playerReconnected(let player):
-            if captainID == nil, player.kind == .human { promoteCaptain() }
-            statusMessage = "\(player.displayName) reconnected"
-            requestLayoutBroadcast()
-            delivery(for: player.id)?.roster = host.players
-        case .playerDisconnected(let player):
-            if player.kind == .human, captainID == player.id { promoteCaptain() }
-            statusMessage = "Waiting 15 seconds for \(player.displayName)…"
-            requestLayoutBroadcast()
-        case .playerExpired(let player, let controllerID):
-            turnOrder.left(player.id)
-            results.expire(controllerID, keeping: host.admissionID(for: controllerID))
-            if votes.removeValue(forKey: player.id) != nil {
-                updateVoteTallies()
-            }
-            lastReactionAt.removeValue(forKey: player.id)
-            lastVoteAt.removeValue(forKey: player.id)
-            flow.forgetInput(from: player.id)
-            flow.humanConnectionOrder.removeAll { $0 == controllerID }
-            if player.kind == .bot { _ = botDirector.retire(controllerID, host: host) }
-            if captainID == player.id { promoteCaptain() }
-            if phase == .playing,
-               currentParticipants.contains(where: {
-                   $0.player.id == player.id && $0.controllerID == controllerID
-               }) {
-                currentSession?.forfeit(player.id)
-            }
-            statusMessage = host.players.isEmpty ? "Ready for controllers" : "\(player.displayName) left the party"
-            requestLayoutBroadcast()
-            requestBotReconciliation()
-        case let .application(playerID, payload):
-            guard let command = try? PartyBoxWireCodec.decode(ControllerCommand.self, from: payload) else { return }
-            handle(command, from: playerID)
+        case .command(let input):
+            guard flow.roster.accepts(input),
+                  host.applicationConnectionID(for: input.playerID) == input.connectionID,
+                  let command = try? PartyBoxWireCodec.decode(ControllerCommand.self, from: input.payload)
+            else { return }
+            handle(command, from: input.playerID)
         case .failure(let message):
             statusMessage = message
         }
+    }
+
+    private func expire(_ old: HostMember) {
+        let player = old.player
+        let controllerID = old.controllerID
+        turnOrder.left(player.id)
+        results.expire(controllerID, keeping: flow.roster.admissionID(for: controllerID))
+        if votes.removeValue(forKey: player.id) != nil { updateVoteTallies() }
+        lastReactionAt.removeValue(forKey: player.id)
+        lastVoteAt.removeValue(forKey: player.id)
+        flow.forgetInput(from: player.id)
+        if player.kind == .bot { _ = botDirector.retire(controllerID, host: host) }
+        if case .playing(let match) = results.progress, match.admissions[controllerID] == old.admissionID {
+            currentSession?.forfeit(player.id)
+        }
+        statusMessage = players.isEmpty ? "Ready for controllers" : "\(player.displayName) left the party"
     }
 
     private func handle(_ command: ControllerCommand, from playerID: PlayerID) {
@@ -760,7 +761,7 @@ final class HostCoordinator {
         from playerID: PlayerID,
         now: ContinuousClock.Instant = ContinuousClock().now
     ) {
-        guard let player = flow.authorizedLobbyPlayer(for: playerID, players: host.players) else { return }
+        guard let player = flow.authorizedLobbyPlayer(for: playerID, players: players) else { return }
         switch action {
         case .selectMark(let mark):
             guard host.updateMark(mark, for: player.id) == .changed else { return }
@@ -778,29 +779,6 @@ final class HostCoordinator {
             requestLayoutBroadcast()
             requestBotReconciliation()
         }
-    }
-
-    private func updateConnectedHumanRoster(_ roster: [PlayerInfo]) {
-        let connected = Set(roster.compactMap { player -> ControllerID? in
-            guard player.isConnected, player.kind == .human else { return nil }
-            return host.controllerID(for: player.id)
-        })
-        flow.updateConnectedHumans(connected)
-    }
-
-    private func promoteCaptain() {
-        let connectedByController = Dictionary(uniqueKeysWithValues: host.players.compactMap {
-            player -> (ControllerID, PlayerID)? in
-            guard player.isConnected, player.kind == .human,
-                  let controllerID = host.controllerID(for: player.id) else { return nil }
-            return (controllerID, player.id)
-        })
-        guard flow.promoteCaptain(connectedByController: connectedByController) else { return }
-        if let promoted = captainID,
-           let player = host.players.first(where: { $0.id == promoted }) {
-            statusMessage = "\(player.displayName) is now party captain"
-        }
-        requestLayoutBroadcast()
     }
 
     private func startSelectedGame() {
@@ -926,7 +904,7 @@ final class HostCoordinator {
 
     private func admissions(for participants: [GameParticipant]) -> [ControllerID: UUID] {
         participants.reduce(into: [:]) { map, participant in
-            map[participant.controllerID] = host.admissionID(for: participant.controllerID)
+            map[participant.controllerID] = flow.roster.admissionID(for: participant.controllerID)
         }
     }
 
@@ -937,12 +915,12 @@ final class HostCoordinator {
         guard isCurrentMatch(matchID, lifecycleGeneration: lifecycleGeneration),
               games.indices.contains(menuSelection) else { return nil }
         let scope = lifetime.scope
-        var players = liveCupPlayers()
+        var livePlayers = liveCupPlayers()
         for participant in currentParticipants {
-            if let live = livePlayer(for: participant) { players[participant.controllerID] = live }
+            if let live = livePlayer(for: participant) { livePlayers[participant.controllerID] = live }
         }
         guard let pending = results.finish(
-            FinishID(scope: scope, match: matchID), outcome: outcome, endedAt: Date(), livePlayers: players
+            FinishID(scope: scope, match: matchID), outcome: outcome, endedAt: Date(), livePlayers: livePlayers
         ) else { return nil }
 
         pendingModifier = currentMatchIsCup ? nil : resolveVote(in: games[menuSelection])
@@ -973,7 +951,7 @@ final class HostCoordinator {
         for effect in results.receive(receipt, admissions: current) {
             switch effect {
             case .deliver(let live):
-                for player in host.players where player.isConnected {
+                for player in players where player.isConnected {
                     _ = delivery(for: player.id, live: live)
                 }
             case .publishMatch(let pending):
@@ -1046,8 +1024,13 @@ final class HostCoordinator {
     }
 
     private func livePlayer(for participant: GameParticipant) -> PlayerInfo? {
-        guard host.controllerID(for: participant.player.id) == participant.controllerID else { return nil }
-        return host.players.first { $0.id == participant.player.id }
+        guard let owner = flow.roster.member(for: participant.player.id),
+              owner.controllerID == participant.controllerID else { return nil }
+        if case .playing(let match) = results.progress,
+           let admission = match.admissions[participant.controllerID], admission != owner.admissionID { return nil }
+        if case .finishing(let finish) = results.progress,
+           let admission = finish.admissions[participant.controllerID], admission != owner.admissionID { return nil }
+        return owner.player
     }
 
     private func currentParticipant(for playerID: PlayerID) -> GameParticipant? {
@@ -1080,7 +1063,7 @@ final class HostCoordinator {
 
     private func isEligibleSpectator(_ playerID: PlayerID) -> Bool {
         flow.authorizesSpectatorAction(
-            isConnected: host.players.contains(where: { $0.id == playerID && $0.isConnected }),
+            isConnected: players.contains(where: { $0.id == playerID && $0.isConnected }),
             participant: currentParticipant(for: playerID),
             eliminatedControllers: eliminatedControllers
         )
@@ -1179,7 +1162,7 @@ final class HostCoordinator {
             ))
         case .cupComplete(let record):
             let own = record.standings.first { standing in
-                host.controllerID(for: playerID) == standing.controllerID
+                flow.roster.controllerID(for: playerID) == standing.controllerID
             }
             let title: String
             if own?.rank == 1 {
@@ -1305,13 +1288,13 @@ final class HostCoordinator {
         where host.applicationConnectionID(for: delivery.playerID) != delivery.connectionID {
             controllerDeliveries.removeValue(forKey: controllerID)?.task.cancel()
         }
-        for player in host.players where player.isConnected {
+        for player in players where player.isConnected {
             delivery(for: player.id)?.needsLayout = true
         }
     }
 
     private func requestRosterBroadcast() {
-        let roster = host.players
+        let roster = players
         for player in roster where player.isConnected {
             delivery(for: player.id)?.roster = roster
         }
@@ -1331,7 +1314,7 @@ final class HostCoordinator {
     private func claimResults(
         for controllerID: ControllerID, in delivery: ControllerDelivery, live: ResultReference?
     ) {
-        guard let admission = host.admissionID(for: controllerID) else { return }
+        guard let admission = flow.roster.admissionID(for: controllerID) else { return }
         let recipient = ResultRecipient(
             controller: controllerID, admission: admission, connection: delivery.connectionID
         )
@@ -1356,8 +1339,8 @@ final class HostCoordinator {
 
     private func delivery(for playerID: PlayerID, live: ResultReference? = nil) -> ControllerDelivery? {
         guard isStarted,
-              let controllerID = host.controllerID(for: playerID),
-              let connectionID = host.applicationConnectionID(for: playerID) else { return nil }
+              let controllerID = flow.roster.controllerID(for: playerID),
+              let connectionID = flow.roster.member(for: playerID)?.connectionID else { return nil }
         let generation = lifecycleGeneration
         if let current = controllerDeliveries[controllerID] {
             if current.connectionID == connectionID, current.generation == generation {
@@ -1376,7 +1359,7 @@ final class HostCoordinator {
         )
         claimResults(for: controllerID, in: delivery, live: live)
         if !delivery.replayResults.isEmpty {
-            delivery.roster = host.players
+            delivery.roster = players
             delivery.needsLayout = true
         }
         controllerDeliveries[controllerID] = delivery
@@ -1480,6 +1463,7 @@ final class HostCoordinator {
 
     private func resetRuntime() {
         flow.reset()
+        membershipGap = false
         displayWakeGraceDeadline = nil
         reactionTasks.values.forEach { $0.cancel() }
         reactionTasks.removeAll()
@@ -1681,12 +1665,15 @@ final class HostCoordinator {
         let fixturePlayers = scenario == "empty-lobby" ? [] : players
         host.configureFixture(hostName: configuration.hostName ?? "UI Test PartyBox", players: fixturePlayers)
         fixturePlayers.forEach { turnOrder.joined($0.id) }
-        captainID = fixturePlayers.first(where: { $0.kind == .human })?.id
         botFillTarget = fixturePlayers.contains(where: { $0.kind == .bot }) ? 1 : 0
-        readyPlayerIDs = Set(fixturePlayers.filter { $0.kind == .human && $0.id != captainID }.prefix(1).map(\.id))
         let fixtureParticipants = fixturePlayers.map { player in
             GameParticipant(player: player, controllerID: ControllerID())
         }
+        let members = fixtureParticipants.map {
+            HostMember(player: $0.player, controllerID: $0.controllerID, admissionID: UUID(), connectionID: nil)
+        }
+        flow.roster.apply(MembershipCommit(revision: 1, previous: [], members: members))
+        readyPlayerIDs = Set(fixturePlayers.filter { $0.kind == .human && $0.id != captainID }.prefix(1).map(\.id))
         switch scenario {
         case "menu": phase = .gameMenu
         case "four-way-match", "snake-pit-match", "last-light-match", "bumper-brawl-match", "paint-rush-match",

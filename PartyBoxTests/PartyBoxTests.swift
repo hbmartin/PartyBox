@@ -3023,6 +3023,26 @@ struct PartyBoxTests {
         }
     }
 
+    @Test func firstVisibleHumanCanSelectImmediately() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let coordinator = isolatedHostCoordinator()
+            let captain = PartyClient(displayName: "Captain")
+            try await withHostCleanup(coordinator, clients: [captain]) {
+                await coordinator.start()
+                let port = try #require(coordinator.host.port)
+                await captain.connect(host: "127.0.0.1", port: port)
+                let seat = try #require(captain.player?.id)
+                try await waitUntil { coordinator.connectedHumanCount == 1 }
+                #expect(coordinator.players.map(\.id) == [seat])
+                #expect(coordinator.captainID == seat)
+                coordinator.perform(.select, source: .controller(seat))
+                #expect(coordinator.phase == .gameMenu)
+            }
+        }
+    }
+
     @Test func captainTransfersOnInterruptionAndPromotionSurvivesReconnect() async throws {
         try await withDependencies {
             $0.continuousClock = ContinuousClock()
