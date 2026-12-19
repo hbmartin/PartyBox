@@ -12,11 +12,13 @@ public struct MatchStart: Equatable, Sendable {
     public let admissions: [ControllerID: UUID]
     public let cup: CupLedger?
     public let eventIndex: Int
+    public let seed: UInt64
+    public let modifierID: String?
 
     public init(
         id: FinishID, gameID: String, title: String, startedAt: Date, modifier: String?,
         participants: [GameParticipant], admissions: [ControllerID: UUID],
-        cup: CupLedger? = nil, eventIndex: Int = 0
+        cup: CupLedger? = nil, eventIndex: Int = 0, seed: UInt64 = 0, modifierID: String? = nil
     ) {
         self.id = id
         self.gameID = gameID
@@ -27,6 +29,8 @@ public struct MatchStart: Equatable, Sendable {
         self.admissions = admissions
         self.cup = cup
         self.eventIndex = eventIndex
+        self.seed = seed
+        self.modifierID = modifierID
     }
 }
 
