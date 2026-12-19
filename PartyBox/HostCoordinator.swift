@@ -63,7 +63,7 @@ final class HostCoordinator {
             case .playing:
                 displayWakeGraceDeadline = nil
             case .gameOver, .cupStandings, .cupComplete:
-                if flow.phase == .playing {
+                if flow.phase.holdsMatch {
                     displayWakeGraceDeadline = ContinuousClock().now.advanced(by: Self.displayWakeGracePeriod)
                 }
             default:
@@ -162,14 +162,9 @@ final class HostCoordinator {
     @ObservationIgnored private var lifetime = HostLifetime()
     private var isStarted: Bool { lifetime.running }
     private var lifecycleGeneration: UUID { lifetime.scope.run }
-    private var cupReplaySessionID: UUID { lifetime.scope.party }
+    @ObservationIgnored private var results = ResultSession()
     @ObservationIgnored private var currentParticipants: [GameParticipant] = []
-    @ObservationIgnored private var currentMatchAdmissions: [ControllerID: UUID] = [:]
     @ObservationIgnored private var currentMatchID: UUID?
-    // Set once a match starts finishing, so a second finisher can't score it again while it saves.
-    @ObservationIgnored private var finishingMatchID: UUID?
-    @ObservationIgnored private var pendingGameEventBatches: [[GameEvent]] = []
-    @ObservationIgnored private var gameEventOperation: (id: UUID, task: Task<Void, Never>)?
     private final class ControllerDelivery {
         let id: UUID
         let playerID: PlayerID
@@ -192,33 +187,15 @@ final class HostCoordinator {
         }
     }
 
-    private struct MatchReplay {
-        let admissionID: UUID
-        var queuedConnectionID: UUID?
-        var records: [MatchRecord] = []
-    }
-
-    private struct CupReplay {
-        let record: CupRecord
-        // A write cannot confirm that the controller saved the result, so replay on each eligible connection.
-        var queuedConnectionIDs: [ControllerID: UUID] = [:]
-    }
-
-    private static let maximumReplayMatches = 8
-    private static let maximumReplayCups = 8
     private static let maximumPendingCues = 8
     private static let cueLifetime: Duration = .milliseconds(250)
     @ObservationIgnored private var controllerDeliveries: [ControllerID: ControllerDelivery] = [:]
-    @ObservationIgnored private var matchReplays: [ControllerID: MatchReplay] = [:]
-    @ObservationIgnored private var cupReplays: [CupReplay] = []
     @ObservationIgnored private let presentationNow: @MainActor () -> ContinuousClock.Instant
     @ObservationIgnored private var eliminatedControllers: Set<ControllerID> = []
     @ObservationIgnored private var votes: [PlayerID: String] = [:]
     @ObservationIgnored private var lastReactionAt: [PlayerID: ContinuousClock.Instant] = [:]
     @ObservationIgnored private var lastVoteAt: [PlayerID: ContinuousClock.Instant] = [:]
     @ObservationIgnored private var currentMatchSeed: UInt64 = 1
-    @ObservationIgnored private var matchStartedAt = Date()
-    @ObservationIgnored private var appliedModifier: GameModifierDescriptor?
     @ObservationIgnored private var pendingModifier: GameModifierDescriptor?
 #if DEBUG
     @ObservationIgnored private(set) var layoutBroadcastRequestCountForTesting = 0
@@ -291,7 +268,7 @@ final class HostCoordinator {
         case .gameMenu, .gameOver:
             guard games.indices.contains(menuSelection) else { return menuSelection == menuLayout.cupMenuIndex && !matchReadyPlayers.isEmpty }
             return matchReadyPlayers.count >= games[menuSelection].descriptor.minimumPlayers
-        case .playing, .cupComplete, .history: return false
+        case .playing, .finishing, .cupComplete, .history: return false
         }
     }
 
@@ -324,8 +301,8 @@ final class HostCoordinator {
 
     private func start(preservingHostInstanceID: UUID?) async {
         guard !isStarted else { return }
-        if preservingHostInstanceID == nil { cupReplays.removeAll() }
         let generation = lifetime.begin(recovering: preservingHostInstanceID != nil)
+        results.changeScope(to: lifetime.scope)
 #if DEBUG
         if let checkpoint = startCheckpointForTesting { await checkpoint() }
 #endif
@@ -384,6 +361,7 @@ final class HostCoordinator {
     ) async {
         guard lifecycleGeneration == generation else { return }
         let failureGeneration = lifetime.end(preservingParty: false)
+        results.changeScope(to: nil)
         hostEventsTask?.cancel()
         hostEventsTask = nil
         await cleanup()
@@ -402,7 +380,7 @@ final class HostCoordinator {
 
     private func requestBotReconciliation() {
         botsNeedReconciliation = true
-        guard isStarted, phase != .playing, host.port != nil, botReconciliationOperation == nil else { return }
+        guard isStarted, phase.holdsMatch == false, host.port != nil, botReconciliationOperation == nil else { return }
         let generation = lifecycleGeneration
         let operationID = UUID()
         let task: Task<Void, Never> = Task { @MainActor [weak self] in
@@ -416,7 +394,7 @@ final class HostCoordinator {
         defer {
             if botReconciliationOperation?.id == operationID {
                 botReconciliationOperation = nil
-                if botsNeedReconciliation, phase != .playing { requestBotReconciliation() }
+                if botsNeedReconciliation, phase.holdsMatch == false { requestBotReconciliation() }
             }
 #if DEBUG
             botDrainFinishedForTesting?(operationID)
@@ -427,7 +405,7 @@ final class HostCoordinator {
               isStarted,
               lifecycleGeneration == generation,
               botReconciliationOperation?.id == operationID,
-              phase != .playing,
+              phase.holdsMatch == false,
               let port = host.port {
             botsNeedReconciliation = false
             let result = await botDirector.reconcile(
@@ -440,7 +418,7 @@ final class HostCoordinator {
                 },
                 canChangeRoster: { [weak self] in
                     guard let self else { return false }
-                    return self.phase != .playing
+                    return self.phase.holdsMatch == false
                 },
                 isMatchParticipant: { [weak self] controllerID in
                     guard let self, self.phase == .playing else { return false }
@@ -482,7 +460,7 @@ final class HostCoordinator {
 
     func stop() async {
         lifetime.end(preservingParty: false)
-        cupReplays.removeAll()
+        results.changeScope(to: nil)
 #if DEBUG
         records.beforeInstallingHistoryForTesting = nil
 #endif
@@ -500,7 +478,7 @@ final class HostCoordinator {
 
     func displayWake(at now: ContinuousClock.Instant = ContinuousClock().now) -> DisplayWake {
         guard displaySceneState != .hidden else { return .off }
-        if phase == .playing { return .match }
+        if phase.holdsMatch { return .match }
         if let deadline = displayWakeGraceDeadline, now < deadline {
             return .grace(until: deadline)
         }
@@ -662,6 +640,7 @@ final class HostCoordinator {
         case .gameMenu: "gameMenu"
         case .cupSetup: "cupSetup"
         case .playing: "playing"
+        case .finishing: "finishing"
         case .gameOver: "gameOver"
         case .cupStandings: "cupStandings"
         case .cupComplete: "cupComplete"
@@ -691,7 +670,9 @@ final class HostCoordinator {
 
     func confirmHistoryClear(source: HostInputSource = .local) async {
         guard source == .local, records.confirmsHistoryClear else { return }
-        await records.clear()
+        await records.clear { [self] matches, cups in
+            events.send { [self] in results.cleared(matches: matches, cups: cups) }
+        }
     }
 
     private func handle(_ event: HostEvent, generation: UUID) {
@@ -723,9 +704,7 @@ final class HostCoordinator {
             requestLayoutBroadcast()
         case .playerExpired(let player, let controllerID):
             turnOrder.left(player.id)
-            if matchReplays[controllerID]?.admissionID != host.admissionID(for: controllerID) {
-                matchReplays.removeValue(forKey: controllerID)
-            }
+            results.expire(controllerID, keeping: host.admissionID(for: controllerID))
             if votes.removeValue(forKey: player.id) != nil {
                 updateVoteTallies()
             }
@@ -825,7 +804,7 @@ final class HostCoordinator {
     }
 
     private func startSelectedGame() {
-        guard phase != .playing, games.indices.contains(menuSelection) else { return }
+        guard phase.holdsMatch == false, games.indices.contains(menuSelection) else { return }
         let game = games[menuSelection]
         let participants = connectedParticipants(maximum: game.descriptor.maximumPlayers)
         _ = startGame(at: menuSelection, participants: participants, isCupEvent: false)
@@ -841,7 +820,7 @@ final class HostCoordinator {
 
     @discardableResult
     private func startGame(at gameIndex: Int, participants: [GameParticipant], isCupEvent: Bool) -> Bool {
-        guard phase != .playing, games.indices.contains(gameIndex) else { return false }
+        guard phase.holdsMatch == false, games.indices.contains(gameIndex) else { return false }
         let game = games[gameIndex]
         guard let participants = Self.participantsForStart(
             participants,
@@ -854,26 +833,19 @@ final class HostCoordinator {
             participantCount: participants.count
         )
         pendingModifier = nil
-        appliedModifier = modifier
         botDifficultyChange = nil
         clearReadiness()
         currentParticipants = participants
-        currentMatchAdmissions = participants.reduce(into: [:]) { admissions, participant in
-            admissions[participant.controllerID] = host.admissionID(for: participant.controllerID)
-        }
         currentMatchIsCup = isCupEvent
         let matchID = UUID()
         currentMatchID = matchID
         for delivery in controllerDeliveries.values { delivery.cues.removeAll() }
-        pendingGameEventBatches = []
-        gameEventOperation?.task.cancel()
-        gameEventOperation = nil
         eliminatedControllers = []
         votes = [:]
         lastVoteAt = [:]
         voteTallies = [:]
         currentMatchSeed = configuration.seed ?? UInt64.random(in: 1...UInt64.max)
-        matchStartedAt = Date()
+        reserveMatch(id: matchID, game: game.descriptor, participants: participants, modifier: modifier?.title)
         host.inputs.neutralize()
         let context = GameSessionContext(
             participants: participants,
@@ -891,35 +863,15 @@ final class HostCoordinator {
         return true
     }
 
-    private func handleGame(_ events: [GameEvent], matchID: UUID) {
-        guard phase == .playing, currentMatchID == matchID, !events.isEmpty else { return }
-        pendingGameEventBatches.append(events)
-        guard gameEventOperation == nil else { return }
-        let operationID = UUID()
-        let lifecycleGeneration = lifecycleGeneration
-        let task: Task<Void, Never> = Task { @MainActor [weak self] in
-            guard let self else { return }
-            await self.drainGameEvents(
-                operationID: operationID,
-                matchID: matchID,
-                lifecycleGeneration: lifecycleGeneration
-            )
+    private func handleGame(_ batch: [GameEvent], matchID: UUID) {
+        guard !batch.isEmpty else { return }
+        let generation = lifecycleGeneration
+        events.send { [self] in
+            processGameEvents(batch, matchID: matchID, lifecycleGeneration: generation)
         }
-        gameEventOperation = (operationID, task)
     }
 
-    private func drainGameEvents(operationID: UUID, matchID: UUID, lifecycleGeneration: UUID) async {
-        while !Task.isCancelled,
-              gameEventOperation?.id == operationID,
-              isCurrentMatch(matchID, lifecycleGeneration: lifecycleGeneration),
-              !pendingGameEventBatches.isEmpty {
-            let events = pendingGameEventBatches.removeFirst()
-            await processGameEvents(events, matchID: matchID, lifecycleGeneration: lifecycleGeneration)
-        }
-        if gameEventOperation?.id == operationID { gameEventOperation = nil }
-    }
-
-    private func processGameEvents(_ events: [GameEvent], matchID: UUID, lifecycleGeneration: UUID) async {
+    private func processGameEvents(_ events: [GameEvent], matchID: UUID, lifecycleGeneration: UUID) {
         guard isCurrentMatch(matchID, lifecycleGeneration: lifecycleGeneration) else { return }
         var needsLayout = false
         var completion: GameOutcome?
@@ -939,7 +891,7 @@ final class HostCoordinator {
                 }
                 needsLayout = true
             case .completed(let outcome):
-                completion = outcome
+                if completion == nil { completion = outcome }
             }
         }
         for (playerID, pattern) in haptics {
@@ -953,49 +905,53 @@ final class HostCoordinator {
             enqueueCue(.deviceCue(cue), to: playerID)
         }
         if let completion {
-            await finishMatch(completion, matchID: matchID, lifecycleGeneration: lifecycleGeneration)
+            finishMatch(completion, matchID: matchID, lifecycleGeneration: lifecycleGeneration)
         } else if needsLayout {
             requestLayoutBroadcast()
         }
     }
 
-    private func finishMatch(
-        _ outcome: GameOutcome,
-        matchID: UUID,
-        lifecycleGeneration: UUID,
-        cupRecordID: UUID? = nil
-    ) async {
-        guard isCurrentMatch(matchID, lifecycleGeneration: lifecycleGeneration),
-              finishingMatchID != matchID,
-              games.indices.contains(menuSelection) else { return }
-        finishingMatchID = matchID
-        let game = games[menuSelection]
-        let participants = currentParticipants
-        pendingModifier = currentMatchIsCup ? nil : resolveVote(in: game)
-        let endedAt = Date()
-        let participantRecords = participants.map { participant in
-            let value = outcome.playerOutcomes.first { $0.playerID == participant.player.id }?.outcome ?? .lost
-            return MatchParticipant(
-                controllerID: participant.controllerID,
-                displayName: livePlayer(for: participant)?.displayName ?? participant.player.displayName,
-                colorHex: participant.player.colorHex,
-                outcome: value,
-                kind: participant.player.kind
-            )
-        }
-        let record = MatchRecord(
-            gameID: game.descriptor.id,
-            gameTitle: game.descriptor.title,
-            endedAt: endedAt,
-            durationSeconds: endedAt.timeIntervalSince(matchStartedAt),
-            modifierTitle: appliedModifier?.title,
-            participants: participantRecords,
-            metrics: outcome.metrics
+    private func reserveMatch(
+        id: UUID, game: GameDescriptor, participants: [GameParticipant], modifier: String?
+    ) {
+        let start = MatchStart(
+            id: FinishID(scope: lifetime.scope, match: id),
+            gameID: game.id, title: game.title, startedAt: Date(), modifier: modifier,
+            participants: participants, admissions: admissions(for: participants),
+            cup: currentMatchIsCup ? cup.ledger : nil,
+            eventIndex: selectedCupGameIDs.firstIndex(of: game.id) ?? 0
         )
-        if currentMatchIsCup {
-            cup.score(outcome, participants: participants)
-            cup.recordMatch(record.id)
+        precondition(results.start(start), "A new match cannot replace a pending result")
+    }
+
+    private func admissions(for participants: [GameParticipant]) -> [ControllerID: UUID] {
+        participants.reduce(into: [:]) { map, participant in
+            map[participant.controllerID] = host.admissionID(for: participant.controllerID)
         }
+    }
+
+    @discardableResult
+    private func finishMatch(
+        _ outcome: GameOutcome, matchID: UUID, lifecycleGeneration: UUID
+    ) -> HistoryQueue.Ticket? {
+        guard isCurrentMatch(matchID, lifecycleGeneration: lifecycleGeneration),
+              games.indices.contains(menuSelection) else { return nil }
+        let scope = lifetime.scope
+        var players = liveCupPlayers()
+        for participant in currentParticipants {
+            if let live = livePlayer(for: participant) { players[participant.controllerID] = live }
+        }
+        guard let pending = results.finish(
+            FinishID(scope: scope, match: matchID), outcome: outcome, endedAt: Date(), livePlayers: players
+        ) else { return nil }
+
+        pendingModifier = currentMatchIsCup ? nil : resolveVote(in: games[menuSelection])
+        if let ledger = pending.ledger { cup.ledger = ledger }
+        phase = .finishing(outcome)
+        currentSession = nil
+        currentScene = nil
+        currentMatchID = nil
+        requestLayoutBroadcast()
 #if DEBUG
         let matchCheckpoint = finishMatchCheckpointForTesting
         let cupCheckpoint = finishCupCheckpointForTesting
@@ -1003,70 +959,44 @@ final class HostCoordinator {
         let matchCheckpoint: (@MainActor () async -> Void)? = nil
         let cupCheckpoint: (@MainActor () async -> Void)? = nil
 #endif
-        let completingCup: HostRecords.CupCompletion?
-        if currentMatchIsCup, cupEventIndex + 1 >= selectedCupGameIDs.count {
-            let cupRecord = cup.makeRecord(id: cupRecordID ?? UUID(), livePlayers: liveCupPlayers())
-            let sessionID = cupReplaySessionID
-            completingCup = HostRecords.CupCompletion(
-                record: cupRecord,
-                afterSaving: cupCheckpoint,
-                isCurrentSession: { [self] in cupReplaySessionID == sessionID },
-                didSave: { [self] result in
-                    publishFinishedCup(cupRecord, result: result, lifecycleGeneration: lifecycleGeneration)
-                }
-            )
-        } else {
-            completingCup = nil
-        }
-        await records.appendMatch(record, completingCup: completingCup, afterSaving: matchCheckpoint) { [self] in
-            isCurrentMatch(matchID, lifecycleGeneration: lifecycleGeneration)
-        } didPublish: { [self] in
-            publishFinishedMatch(record, outcome: outcome, participants: participants, completesCup: completingCup != nil)
+        return records.submit(
+            pending.batch, afterMatch: matchCheckpoint, afterCup: cupCheckpoint,
+            installMatch: { [self] in isCurrentLifecycle(scope.run) },
+            installCup: { [self] in lifetime.scope.party == scope.party }
+        ) { [self] receipt in
+            events.send { [self] in applyReceipt(receipt) }
         }
     }
 
-    private func publishFinishedMatch(
-        _ record: MatchRecord,
-        outcome: GameOutcome,
-        participants: [GameParticipant],
-        completesCup: Bool
-    ) {
-        for participant in participants {
-            guard livePlayer(for: participant) != nil,
-                  let admissionID = currentMatchAdmissions[participant.controllerID],
-                  host.admissionID(for: participant.controllerID) == admissionID else { continue }
-            let delivery = delivery(for: participant.player.id)
-            var replay = matchReplays[participant.controllerID] ?? MatchReplay(admissionID: admissionID)
-            if replay.admissionID != admissionID { replay = MatchReplay(admissionID: admissionID) }
-            if replay.records.count == Self.maximumReplayMatches { replay.records.removeFirst() }
-            replay.records.append(record)
-            if let delivery {
-                replay.queuedConnectionID = delivery.connectionID
-                delivery.results.append(matchPresentation(record, for: participant.controllerID))
+    private func applyReceipt(_ receipt: FinishReceipt) {
+        let current = admissions(for: currentParticipants)
+        for effect in results.receive(receipt, admissions: current) {
+            switch effect {
+            case .deliver(let live):
+                for player in host.players where player.isConnected {
+                    _ = delivery(for: player.id, live: live)
+                }
+            case .publishMatch(let pending):
+                let ids = pending.participants.filter { livePlayer(for: $0) != nil }.map(\.player.id)
+                let winner = pending.outcome.winner.flatMap { ids.contains($0) ? $0 : nil }
+                turnOrder.rotateAfterMatch(active: ids, winner: winner)
+                updateBotDifficulty(
+                    after: pending.outcome, participants: pending.participants, gameID: pending.batch.match.gameID
+                )
+                currentMatchIsCup = false
+                if pending.batch.cup == nil {
+                    phase = pending.ledger == nil ? .gameOver(pending.outcome) : .cupStandings(pending.outcome)
+                    refreshAfterMatch()
+                }
+            case .publishCup(let record):
+                phase = .cupComplete(record)
+                let champions = record.champions
+                statusMessage = champions.count > 1
+                    ? "\(champions.count) players share the Party Cup title"
+                    : champions.first.map { "\($0.displayName) won the Party Cup" } ?? "Party Cup complete"
+                refreshAfterMatch()
             }
-            matchReplays[participant.controllerID] = replay
         }
-        let identityMatchedParticipants = participants.filter { livePlayer(for: $0) != nil }
-        let identityMatchedIDs = identityMatchedParticipants.map { $0.player.id }
-        let identityMatchedWinner = outcome.winner.flatMap { winner in
-            identityMatchedParticipants.contains(where: { $0.player.id == winner }) ? winner : nil
-        }
-        turnOrder.rotateAfterMatch(active: identityMatchedIDs, winner: identityMatchedWinner)
-        updateBotDifficulty(after: outcome, participants: participants, gameID: record.gameID)
-        currentMatchAdmissions.removeAll()
-        currentMatchID = nil
-        pendingGameEventBatches = []
-        currentSession = nil
-        currentScene = nil
-        appliedModifier = nil
-        if currentMatchIsCup {
-            currentMatchIsCup = false
-            if completesCup { return }
-            phase = .cupStandings(outcome)
-        } else {
-            phase = .gameOver(outcome)
-        }
-        refreshAfterMatch()
     }
 
     private func refreshAfterMatch() {
@@ -1083,55 +1013,6 @@ final class HostCoordinator {
 
     private func makeCupStandings() -> [CupStandingRecord] {
         cup.standings(livePlayers: liveCupPlayers())
-    }
-
-    private func publishFinishedCup(
-        _ record: CupRecord,
-        result: JSONRecordAppendResult,
-        lifecycleGeneration: UUID
-    ) {
-        let deliverLive = isCurrentLifecycle(lifecycleGeneration)
-        let shownRecord: CupRecord
-        if result.wasInserted {
-            registerCupReplay(record, deliverLive: deliverLive)
-            shownRecord = record
-        } else {
-            // A duplicate ID keeps the Cup already in history. Still leave .playing if it isn't loaded.
-            shownRecord = cupRecords.first { $0.id == record.id } ?? record
-        }
-        guard deliverLive else { return }
-        phase = .cupComplete(shownRecord)
-        let champions = shownRecord.champions
-        if champions.count > 1 {
-            statusMessage = "\(champions.count) players share the Party Cup title"
-        } else {
-            statusMessage = champions.first.map { "\($0.displayName) won the Party Cup" } ?? "Party Cup complete"
-        }
-        refreshAfterMatch()
-    }
-
-    private func registerCupReplay(_ record: CupRecord, deliverLive: Bool) {
-        if cupReplays.count == Self.maximumReplayCups { cupReplays.removeFirst() }
-        if !deliverLive {
-            cupReplays.append(CupReplay(record: record))
-            let index = cupReplays.count - 1
-            for player in host.players where player.isConnected {
-                guard let controllerID = host.controllerID(for: player.id),
-                      let delivery = delivery(for: player.id) else { continue }
-                enqueueCupReplay(at: index, for: controllerID, in: delivery)
-            }
-            return
-        }
-        var replay = CupReplay(record: record)
-        for player in host.players where player.isConnected {
-            guard let controllerID = host.controllerID(for: player.id),
-                  let personalRecord = PersonalCupRecord(record: record, controllerID: controllerID),
-                  let delivery = delivery(for: player.id) else { continue }
-            delivery.results.append(.cupCompleted(personalRecord))
-            replay.queuedConnectionIDs[controllerID] = delivery.connectionID
-        }
-        // Publish the replay after recording live deliveries so a new worker can queue only earlier Cups.
-        cupReplays.append(replay)
     }
 
     private func resetCup() {
@@ -1259,6 +1140,10 @@ final class HostCoordinator {
                 control: controlStatus(for: playerID)
             ))
         case .history: return .historyNavigation
+        case .finishing(let outcome):
+            return .gameOver(.init(
+                title: outcome.title, subtitle: "Saving results…", control: controlStatus(for: playerID)
+            ))
         case .gameOver(let outcome):
             return .gameOver(.init(
                 title: outcome.title,
@@ -1367,7 +1252,7 @@ final class HostCoordinator {
             return games.indices.contains(menuSelection)
         case .cupSetup, .gameOver, .cupStandings:
             return true
-        case .lobby, .playing, .history, .cupComplete:
+        case .lobby, .playing, .finishing, .history, .cupComplete:
             return false
         }
     }
@@ -1436,22 +1321,42 @@ final class HostCoordinator {
         return record.participants.contains { $0.outcome == .draw } ? .matchDrawn(personal) : .matchCompleted(personal)
     }
 
-    private func enqueueCupReplay(at index: Int, for controllerID: ControllerID, in delivery: ControllerDelivery) {
-        let record = cupReplays[index].record
-        guard cupReplays[index].queuedConnectionIDs[controllerID] != delivery.connectionID,
-              records.containsCup(id: record.id),
-              let personalRecord = PersonalCupRecord(record: record, controllerID: controllerID) else { return }
-        delivery.replayResults.append(.cupCompleted(personalRecord))
-        cupReplays[index].queuedConnectionIDs[controllerID] = delivery.connectionID
+    private func claimResults(
+        for controllerID: ControllerID, in delivery: ControllerDelivery, live: ResultReference?
+    ) {
+        guard let admission = host.admissionID(for: controllerID) else { return }
+        let recipient = ResultRecipient(
+            controller: controllerID, admission: admission, connection: delivery.connectionID
+        )
+        for reference in results.claim(for: recipient) {
+            let message: HostPresentation
+            switch reference {
+            case .match(let id):
+                guard let match = historyRecords.first(where: { $0.id == id }) else { continue }
+                message = matchPresentation(match, for: controllerID)
+            case .cup(let id):
+                guard let cup = cupRecords.first(where: { $0.id == id }),
+                      let record = PersonalCupRecord(record: cup, controllerID: controllerID) else { continue }
+                message = .cupCompleted(record)
+            }
+            if reference == live {
+                delivery.results.append(message)
+            } else {
+                delivery.replayResults.append(message)
+            }
+        }
     }
 
-    private func delivery(for playerID: PlayerID) -> ControllerDelivery? {
+    private func delivery(for playerID: PlayerID, live: ResultReference? = nil) -> ControllerDelivery? {
         guard isStarted,
               let controllerID = host.controllerID(for: playerID),
               let connectionID = host.applicationConnectionID(for: playerID) else { return nil }
         let generation = lifecycleGeneration
         if let current = controllerDeliveries[controllerID] {
-            if current.connectionID == connectionID, current.generation == generation { return current }
+            if current.connectionID == connectionID, current.generation == generation {
+                if live != nil { claimResults(for: controllerID, in: current, live: live) }
+                return current
+            }
             current.task.cancel()
         }
 
@@ -1462,17 +1367,7 @@ final class HostCoordinator {
         let delivery = ControllerDelivery(
             id: deliveryID, playerID: playerID, connectionID: connectionID, generation: generation, task: task
         )
-        if var replay = matchReplays[controllerID],
-           replay.admissionID == host.admissionID(for: controllerID),
-           replay.queuedConnectionID != connectionID {
-            replay.records.removeAll { !records.containsMatch(id: $0.id) }
-            delivery.replayResults = replay.records.map { matchPresentation($0, for: controllerID) }
-            replay.queuedConnectionID = connectionID
-            matchReplays[controllerID] = replay
-        }
-        for index in cupReplays.indices {
-            enqueueCupReplay(at: index, for: controllerID, in: delivery)
-        }
+        claimResults(for: controllerID, in: delivery, live: live)
         if !delivery.replayResults.isEmpty {
             delivery.roster = host.players
             delivery.needsLayout = true
@@ -1542,6 +1437,7 @@ final class HostCoordinator {
         guard isStarted, lifecycleGeneration == generation else { return }
         let preservedHostInstanceID = host.hostInstanceID
         let recoveryGeneration = lifetime.end(preservingParty: true)
+        results.changeScope(to: lifetime.scope)
         let consumer = hostEventsTask
         hostEventsTask = nil
         if cancelConsumer { consumer?.cancel() }
@@ -1581,20 +1477,14 @@ final class HostCoordinator {
         reactionTasks.values.forEach { $0.cancel() }
         reactionTasks.removeAll()
         lastReactionAt.removeAll()
-        gameEventOperation?.task.cancel()
-        gameEventOperation = nil
-        pendingGameEventBatches = []
         for delivery in controllerDeliveries.values { delivery.task.cancel() }
         controllerDeliveries.removeAll()
-        matchReplays.removeAll()
         turnOrder = TurnOrder()
         currentSession = nil
         currentScene = nil
         currentMatchID = nil
-        finishingMatchID = nil
         statusMessage = "Starting local party…"
         currentParticipants = []
-        currentMatchAdmissions.removeAll()
         resetCup()
         botsNeedReconciliation = false
         eliminatedControllers = []
@@ -1602,7 +1492,6 @@ final class HostCoordinator {
         lastVoteAt = [:]
         voteTallies = [:]
         pendingModifier = nil
-        appliedModifier = nil
         reactionBursts = []
         botDifficultyChange = nil
         confirmsHistoryClear = false
@@ -1710,9 +1599,12 @@ final class HostCoordinator {
         botReconciliationOperation?.id
     }
 
-    func finishCurrentMatchForTesting(_ outcome: GameOutcome, cupRecordID: UUID? = nil) async {
+    func setNextCupIDForTesting(_ id: UUID?) { cup.nextIDForTesting = id }
+
+    func finishCurrentMatchForTesting(_ outcome: GameOutcome) async {
         guard let currentMatchID else { return }
-        await finishMatch(outcome, matchID: currentMatchID, lifecycleGeneration: lifecycleGeneration, cupRecordID: cupRecordID)
+        let ticket = finishMatch(outcome, matchID: currentMatchID, lifecycleGeneration: lifecycleGeneration)
+        await ticket?.wait()
     }
 
     func isLiveParticipantForTesting(_ participant: GameParticipant) -> Bool {
@@ -1819,6 +1711,9 @@ final class HostCoordinator {
                 cupPoints = Dictionary(uniqueKeysWithValues: fixtureParticipants.map { ($0.controllerID, 0) })
                 cupEventWins = Dictionary(uniqueKeysWithValues: fixtureParticipants.map { ($0.controllerID, 0) })
                 currentMatchIsCup = true
+            }
+            if let id = currentMatchID {
+                reserveMatch(id: id, game: games[gameIndex].descriptor, participants: fixtureParticipants, modifier: nil)
             }
         case "cup-setup":
             selectedCupGameIDs = ["pong", "sky-hop"]

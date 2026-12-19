@@ -4,6 +4,7 @@ import Network
 import PartyBoxCore
 import PartyGameRuntime
 import PartyGames
+import PartySession
 import Testing
 @testable import PartyBox
 @testable import PartyNet
@@ -38,7 +39,7 @@ struct PartyBoxTests {
         let cup = HostCupDirector()
         cup.begin(participants: participants)
         cup.cupPoints[participants[0].controllerID] = 5
-        cup.score(.init(
+        cup.ledger.score(.init(
             title: "Event complete", subtitle: "", winner: ids[1],
             playerOutcomes: [
                 .init(playerID: ids[0], outcome: .forfeited),
@@ -50,7 +51,7 @@ struct PartyBoxTests {
         #expect(participants.map { cup.cupPoints[$0.controllerID] } == [5, 8, 6])
         #expect(participants.map { cup.cupEventWins[$0.controllerID] } == [0, 1, 0])
 
-        cup.score(.init(
+        cup.ledger.score(.init(
             title: "Event complete", subtitle: "", winner: nil,
             playerOutcomes: ids.map { .init(playerID: $0, outcome: .forfeited) },
             metrics: [], standings: standings
@@ -60,7 +61,7 @@ struct PartyBoxTests {
 
         let solo = try #require(participants.first)
         cup.begin(participants: [solo])
-        cup.score(.init(
+        cup.ledger.score(.init(
             title: "Practice complete", subtitle: "", winner: nil,
             playerOutcomes: [.init(playerID: solo.player.id, outcome: .practice)], metrics: []
         ), participants: [solo])
@@ -81,7 +82,7 @@ struct PartyBoxTests {
         cup.begin(participants: participants)
 
         func score(ranks: [Int], outcomes: [MatchParticipantOutcome], winner: PlayerID?) {
-            cup.score(.init(
+            cup.ledger.score(.init(
                 title: "Event complete", subtitle: "", winner: winner,
                 playerOutcomes: zip(ids, outcomes).map { .init(playerID: $0.0, outcome: $0.1) },
                 metrics: [], standings: zip(ids, ranks).map { .init(playerID: $0.0, rank: $0.1, score: 0) }
@@ -107,7 +108,7 @@ struct PartyBoxTests {
         let cup = HostCupDirector()
         cup.begin(participants: participants)
         for winner in [nil, bottom, top] as [PlayerID?] {
-            cup.score(.init(
+            cup.ledger.score(.init(
                 title: "Event complete", subtitle: "", winner: winner,
                 playerOutcomes: ids.map { id in
                     .init(playerID: id, outcome: winner.map { $0 == id ? .won : .lost } ?? .draw)
@@ -118,7 +119,7 @@ struct PartyBoxTests {
             ), participants: participants)
         }
 
-        let record = cup.makeRecord(livePlayers: [:])
+        let record = cup.ledger.makeRecord(endedAt: Date(timeIntervalSince1970: 1), livePlayers: [:])
         #expect(record.champions.map(\.controllerID) == participants.map(\.controllerID))
         #expect(record.champions.map(\.points) == [22, 22])
         #expect(record.champions.map(\.eventWins) == [1, 1])
@@ -161,7 +162,7 @@ struct PartyBoxTests {
     }
 
     enum CupReplayReturn: CaseIterable {
-        case sameAdmission, freshAdmission, overloadRecovery, explicitRestart, overloadDuringHistoryClear
+        case sameAdmission, memoryOnly, freshAdmission, overloadRecovery, explicitRestart, overloadDuringHistoryClear
     }
 
     enum CupSaveCheckpoint: CaseIterable {
@@ -1964,8 +1965,15 @@ struct PartyBoxTests {
                     try await connection.send(message)
                 }
             }
+            let sameAdmission = route == .sameAdmission || route == .memoryOnly
+            let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { if route == .memoryOnly { try? FileManager.default.removeItem(at: parent) } }
+            if route == .memoryOnly { try Data("blocked".utf8).write(to: parent) }
+            let archive = parent.appendingPathComponent("history-v1.json")
             let coordinator = HostCoordinator(
-                configuration: .init(arguments: ["PartyBox", "--ui-testing", "--disable-effects"]), host: host
+                configuration: .init(arguments: ["PartyBox", "--disable-effects"] +
+                    (route == .memoryOnly ? [] : ["--ui-testing"])),
+                historyFileURL: archive, host: host
             )
             let controllerID = ControllerID()
             let captain = PartyClient(displayName: "Captain")
@@ -2005,16 +2013,22 @@ struct PartyBoxTests {
                 #expect(originalLog.resultIDs.isEmpty)
                 coordinator.perform(.back)
                 try #require(coordinator.phase == .gameMenu)
-                if route != .sameAdmission && route != .freshAdmission {
+                if route == .memoryOnly {
+                    #expect(coordinator.matchHistoryPersistenceError != nil)
+                    #expect(coordinator.cupHistoryPersistenceError != nil)
+                    #expect(!FileManager.default.fileExists(atPath: archive.path))
+                    #expect(!FileManager.default.fileExists(atPath: parent.appendingPathComponent("cups-v1.json").path))
+                }
+                if !sameAdmission && route != .freshAdmission {
                     await original.stop()
                     await captain.stop()
                 }
                 switch route {
-                case .sameAdmission, .freshAdmission:
+                case .sameAdmission, .memoryOnly, .freshAdmission:
                     await original.interruptForTesting()
                     try await waitUntil {
                         host.applicationConnectionID(for: peerID) == nil &&
-                            (route == .sameAdmission || host.admissionID(for: controllerID) == nil)
+                            (sameAdmission || host.admissionID(for: controllerID) == nil)
                     }
                 case .overloadRecovery, .overloadDuringHistoryClear:
                     if route == .overloadDuringHistoryClear {
@@ -2056,7 +2070,7 @@ struct PartyBoxTests {
                         coordinator.controllerDeliveryIDForTesting(for: controllerID) == nil
                 }
                 let admission = try #require(host.admissionID(for: controllerID))
-                #expect((admission == originalAdmission) == (route == .sameAdmission))
+                #expect((admission == originalAdmission) == sameAdmission)
 
                 // Trigger more work after the first worker exits, then wait for a later layout on both connections.
                 await outsider.connect(host: "127.0.0.1", port: returnPort)
@@ -2071,7 +2085,7 @@ struct PartyBoxTests {
                     returningLog.menuSelections.last == coordinator.menuSelection &&
                         outsiderLog.menuSelections.last == coordinator.menuSelection
                 }
-                let expectedMatches = route == .sameAdmission ? cup.matchRecordIDs : []
+                let expectedMatches = sameAdmission ? cup.matchRecordIDs : []
                 let expectedCups = route == .explicitRestart ? [] : expectedHistory
                 #expect(returningLog.resultIDs == expectedMatches + expectedCups)
                 #expect(outsiderLog.resultIDs.isEmpty)
@@ -2135,10 +2149,11 @@ struct PartyBoxTests {
                 let matchIDs = savedMatches.map(\.id)
                 let savedCupIDs = await JSONRecordStore<CupRecord>(fileURL: cupArchive).all().map(\.id)
                 try #require(savedCupIDs.count == (checkpoint == .cup ? 1 : 0))
-                // Characterize the current gap between persistence and publication. Replace
-                // these phase/scene expectations when the host gains a finishing phase.
-                #expect(coordinator.phase == .playing)
-                #expect((coordinator.currentScene != nil) == (checkpoint == .finalMatch))
+                #expect(coordinator.phase == .finishing(outcome))
+                #expect(coordinator.currentScene == nil)
+                #expect(!coordinator.canStart)
+                coordinator.perform(.select)
+                #expect(coordinator.phase == .finishing(outcome))
                 let publishedIDs = checkpoint == .finalMatch ? Array(matchIDs.prefix(2)) : matchIDs
                 #expect(coordinator.historyRecords.reversed().map(\.id) == publishedIDs)
                 #expect(coordinator.cupRecords.isEmpty)
@@ -2226,13 +2241,14 @@ struct PartyBoxTests {
                 var completedCupIDs: [UUID] = []
                 for cupIndex in 0..<10 {
                     let duplicateID = cupIndex == 9 ? try #require(completedCupIDs.first) : nil
+                    coordinator.setNextCupIDForTesting(duplicateID)
                     try selectThreeCupEvents(coordinator)
                     for event in 0..<3 {
                         let now = readyTime.advanced(by: .seconds(cupIndex * 3 + event))
                         coordinator.perform(.select, source: .controller(peerID), now: now)
                         try #require(coordinator.phase == .playing)
                         await coordinator.finishCurrentMatchForTesting(
-                            duplicateID == nil ? outcome : duplicateOutcome, cupRecordID: duplicateID
+                            duplicateID == nil ? outcome : duplicateOutcome
                         )
                     }
                     guard case .cupComplete(let cup) = coordinator.phase else {

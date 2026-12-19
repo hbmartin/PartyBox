@@ -28,13 +28,6 @@ final class HostRecords {
 
     typealias DiagnosticsExporter = @Sendable (DiagnosticsReport) async throws -> DiagnosticsExport
 
-    struct CupCompletion {
-        let record: CupRecord
-        let afterSaving: (@MainActor () async -> Void)?
-        let isCurrentSession: @MainActor () -> Bool
-        let didSave: @MainActor (JSONRecordAppendResult) -> Void
-    }
-
     private(set) var historyRecords: [MatchRecord] = []
     private(set) var cupRecords: [CupRecord] = []
     private(set) var matchHistoryPersistenceError: String?
@@ -112,30 +105,14 @@ final class HostRecords {
         cupRecordIDs.contains(id)
     }
 
-    // Compatibility entry point until the host submits a scoped batch directly.
+#if DEBUG
     func appendMatch(
-        _ record: MatchRecord,
-        completingCup: CupCompletion? = nil,
-        afterSaving: (@MainActor () async -> Void)? = nil,
-        shouldPublish: @escaping @MainActor () -> Bool = { true },
-        didPublish: @escaping @MainActor () -> Void = {}
+        _ record: MatchRecord, shouldPublish: @escaping @MainActor () -> Bool = { true }
     ) async {
-        let batch = FinishBatch(
-            scope: .init(party: UUID(), run: UUID()), match: record, cup: completingCup?.record
-        )
-        let ticket = submit(
-            batch, afterMatch: afterSaving, afterCup: completingCup?.afterSaving,
-            installMatch: shouldPublish, installCup: { completingCup?.isCurrentSession() ?? true }
-        ) { receipt in
-            switch receipt {
-            case .match:
-                if shouldPublish() { didPublish() }
-            case .cup(_, _, let result):
-                if let completingCup, completingCup.isCurrentSession() { completingCup.didSave(result) }
-            }
-        }
-        await ticket.wait()
+        let batch = FinishBatch(scope: .init(party: UUID(), run: UUID()), match: record, cup: nil)
+        await submit(batch, installMatch: shouldPublish) { _ in }.wait()
     }
+#endif
 
     func submit(
         _ batch: FinishBatch,
@@ -216,8 +193,11 @@ final class HostRecords {
         }
     }
 
-    func clear() async {
-        await queue.submit { [self] in await clearSavedHistory() }.wait()
+    func clear(didClear: @escaping @MainActor (Bool, Bool) -> Void = { _, _ in }) async {
+        await queue.submit { [self] in
+            await clearSavedHistory()
+            didClear(matchHistoryPersistenceError == nil, cupHistoryPersistenceError == nil)
+        }.wait()
     }
 
     private func clearSavedHistory() async {

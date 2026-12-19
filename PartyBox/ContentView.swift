@@ -48,6 +48,14 @@ struct ContentView: View {
                     }
                     .transition(.opacity)
                 }
+            case let .finishing(result):
+                VStack(spacing: 20) {
+                    Text(result.title).font(.largeTitle.bold())
+                    Text(result.subtitle).font(.title2)
+                    ProgressView("Saving results…")
+                }
+                .foregroundStyle(.white)
+                .accessibilityIdentifier("host.phase.finishing")
             case let .gameOver(result):
                 ZStack {
                     GameOverView(result: result, coordinator: coordinator)
