@@ -7,12 +7,17 @@ import Testing
 private func navigation(_ phase: HostPhase, humans: Int = 3) -> PartyNavigation {
     var flow = PartyNavigation()
     flow.phase = phase
-    let members = (0..<(humans + 2)).map { index in
-        HostMember(
-            player: PlayerInfo(id: PlayerID(UInt8(index)), displayName: "P", colorHex: "#112233",
-                               isConnected: index != humans + 1, kind: index == humans ? .bot : .human),
-            controllerID: ControllerID(rawValue: fixtureID(index + 30)),
-            admissionID: fixtureID(index + 10), connectionID: index == humans + 1 ? nil : fixtureID(index)
+    // One connected bot and one disconnected human follow the voting humans.
+    let members = (0..<(humans + 2)).map { index -> HostMember in
+        let connected = index != humans + 1
+        let kind: PlayerKind = index == humans ? .bot : .human
+        let player = PlayerInfo(
+            id: PlayerID(UInt8(index)), displayName: "P", colorHex: "#112233",
+            isConnected: connected, kind: kind
+        )
+        return HostMember(
+            player: player, controllerID: ControllerID(rawValue: fixtureID(index + 30)),
+            admissionID: fixtureID(index + 10), connectionID: connected ? fixtureID(index) : nil
         )
     }
     flow.roster.apply(MembershipCommit(revision: 1, previous: [], members: members))
