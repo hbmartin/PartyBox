@@ -144,7 +144,7 @@ final class HostCoordinator {
     private let records: HostRecords
     private let cup = HostCupDirector()
     private let botDirector = HostBotDirector()
-    private let flow = HostFlow()
+    private var flow = PartyNavigation()
     @ObservationIgnored private let logger = Logger(subsystem: "PartyBox", category: "HostCoordinator")
     @ObservationIgnored private var currentSession: (any PartyGameSession)?
     private var bots: [ControllerID: PartyClient] { botDirector.bots }
@@ -257,8 +257,8 @@ final class HostCoordinator {
         botDirector.difficulty(for: games.indices.contains(menuSelection)
             ? games[menuSelection].descriptor.id : nil)
     }
-    var requiredReadyCount: Int { flow.requiredReadyCount(connectedHumanCount: connectedHumanCount) }
-    var readyCount: Int { flow.readyCount(players: players) }
+    var requiredReadyCount: Int { flow.requiredReadyCount }
+    var readyCount: Int { flow.readyCount }
     var canStart: Bool {
         switch phase {
         case .lobby: return connectedCount > 0
@@ -371,10 +371,7 @@ final class HostCoordinator {
     }
 
     private var desiredBotCount: Int {
-        botDirector.desiredCount(
-            configuredCount: configuration.botCount,
-            connectedHumanCount: connectedHumanCount
-        )
+        flow.desiredBots(configuredCount: configuration.botCount, target: botFillTarget)
     }
 
     private func requestBotReconciliation() {
@@ -526,10 +523,8 @@ final class HostCoordinator {
     ) {
         // Screenshot fixtures can opt out of navigation caused by stray focus or keyboard events.
         if configuration.freezeScenario { return }
-        let context = HostFlow.Context(
-            players: players,
+        let context = PartyNavigation.Context(
             menuLayout: menuLayout,
-            connectedHumanCount: connectedHumanCount,
             cupSetupSelection: cupSetupSelection,
             selectedCupGameCount: selectedCupGameIDs.count,
             canStart: canStart,
@@ -542,7 +537,7 @@ final class HostCoordinator {
         execute(intents)
     }
 
-    private func execute(_ intents: [HostFlow.Intent]) {
+    private func execute(_ intents: [PartyNavigation.Intent]) {
         for intent in intents {
             switch intent {
             case .requestLayout: requestLayoutBroadcast()
@@ -668,7 +663,7 @@ final class HostCoordinator {
     }
 
     func confirmHistoryClear(source: HostInputSource = .local) async {
-        guard source == .local, records.confirmsHistoryClear else { return }
+        guard flow.mayClearHistory(from: source, confirmed: records.confirmsHistoryClear) else { return }
         await records.clear { [self] matches, cups in
             events.send { [self] in results.cleared(matches: matches, cups: cups) }
         }
@@ -761,24 +756,19 @@ final class HostCoordinator {
         from playerID: PlayerID,
         now: ContinuousClock.Instant = ContinuousClock().now
     ) {
-        guard let player = flow.authorizedLobbyPlayer(for: playerID, players: players) else { return }
-        switch action {
-        case .selectMark(let mark):
-            guard host.updateMark(mark, for: player.id) == .changed else { return }
-            renewDisplayWakeGrace(at: now)
-            clearReadiness()
-            requestLayoutBroadcast()
-        case .setBotFillTarget(let target):
-            guard flow.authorizesBotFillChange(from: player.id,
-                                               configuredBotCount: configuration.botCount) else { return }
-            let clamped = min(max(target, 0), PartyBoxRuntimeLimits.maximumLobbyBots)
-            guard clamped != botFillTarget else { return }
-            botFillTarget = clamped
-            renewDisplayWakeGrace(at: now)
-            clearReadiness()
-            requestLayoutBroadcast()
+        guard let request = flow.lobbyRequest(
+            action, from: playerID, configuredCount: configuration.botCount, currentTarget: botFillTarget
+        ) else { return }
+        switch request {
+        case .assignMark(let mark, let seat):
+            guard host.updateMark(mark, for: seat) == .changed else { return }
+        case .fill(let target):
+            botFillTarget = target
             requestBotReconciliation()
         }
+        renewDisplayWakeGrace(at: now)
+        clearReadiness()
+        requestLayoutBroadcast()
     }
 
     private func startSelectedGame() {
