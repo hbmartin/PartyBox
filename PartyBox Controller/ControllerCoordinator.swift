@@ -67,55 +67,18 @@ private final class CoreMotionSampler: MotionSampling {
 @MainActor
 @Observable
 final class ControllerCoordinator {
-    struct MotionRetryBackoff {
-        static let recoverySampleThreshold = 60
-        static let maximumRetryExponent = 4
-        static let maximumFailureCount = maximumRetryExponent + 1
-
-        private(set) var failureCount = 0
-        private(set) var successfulSampleCount = 0
-
-        mutating func recordFailure() -> Duration {
-            successfulSampleCount = 0
-            failureCount = min(failureCount + 1, Self.maximumFailureCount)
-            return ControllerCoordinator.motionRetryDelay(failureCount: failureCount)
-        }
-
-        mutating func recordSuccessfulSample() {
-            guard failureCount > 0 else { return }
-            successfulSampleCount += 1
-            guard successfulSampleCount >= Self.recoverySampleThreshold else { return }
-            reset()
-        }
-
-        mutating func reset() {
-            failureCount = 0
-            successfulSampleCount = 0
-        }
+    typealias MotionRetryBackoff = PhoneInput.MotionRetryBackoff
+    typealias MotionSampleTolerance = PhoneInput.MotionSampleTolerance
+    static func motionRetryDelay(failureCount: Int) -> Duration {
+        PhoneInput.motionRetryDelay(failureCount: failureCount)
     }
-
-    struct MotionSampleTolerance {
-        static let consecutiveMissingSampleLimit = 3
-
-        private(set) var consecutiveMissingSamples = 0
-
-        mutating func recordMissingSample() -> Bool {
-            consecutiveMissingSamples += 1
-            return consecutiveMissingSamples >= Self.consecutiveMissingSampleLimit
-        }
-
-        mutating func recordSuccessfulSample() {
-            consecutiveMissingSamples = 0
-        }
-
-        mutating func reset() {
-            consecutiveMissingSamples = 0
-        }
-    }
-
-    struct DeviceCueDeliveryPolicy: Equatable {
-        let playsHaptic: Bool
-        let presentsColor: Bool
+    static func deviceCueDeliveryPolicy(
+        effectsGloballyDisabled: Bool, deviceEffectsEnabled: Bool, hapticsEnabled: Bool, containsHaptic: Bool
+    ) -> PhoneEffects.DeviceCueDeliveryPolicy {
+        PhoneEffects.deviceCueDeliveryPolicy(
+            effectsGloballyDisabled: effectsGloballyDisabled, deviceEffectsEnabled: deviceEffectsEnabled,
+            hapticsEnabled: hapticsEnabled, containsHaptic: containsHaptic
+        )
     }
 
     private enum SessionMotionResetPolicy: Equatable {
@@ -155,17 +118,12 @@ final class ControllerCoordinator {
     var displayNameDraft: String
     private(set) var savedDisplayName: String
     private(set) var discoveryHelpVisible = false
-    private(set) var roster: [PlayerInfo] = []
-    private(set) var layout: PartyBoxCore.ControllerLayout = .lobby(.waiting) {
-        didSet {
-            if case .game(let envelope) = layout {
-                controllerScreen = envelope.validatedControllerScreen
-            } else {
-                controllerScreen = nil
-            }
-        }
-    }
-    private(set) var controllerScreen: ControllerScreen?
+    private var presentation = PhonePresentation()
+    private let input: PhoneInput
+    private let effects = PhoneEffects()
+    var roster: [PlayerInfo] { presentation.roster }
+    var layout: ControllerLayout { presentation.layout }
+    var controllerScreen: ControllerScreen? { presentation.controllerScreen }
     private(set) var personalHistory: [PersonalMatchRecord] = []
     private(set) var personalCupHistory: [PersonalCupRecord] = []
     private(set) var matchHistoryPersistenceError: String?
@@ -174,7 +132,7 @@ final class ControllerCoordinator {
         let failures = [matchHistoryPersistenceError, cupHistoryPersistenceError].compactMap { $0 }
         return failures.isEmpty ? nil : failures.joined(separator: "\n")
     }
-    private(set) var currentDeviceCue: DeviceCue?
+    var currentDeviceCue: DeviceCue? { effects.currentDeviceCue }
     var motionControlEnabled: Bool {
         didSet {
             guard oldValue != motionControlEnabled else { return }
@@ -188,13 +146,13 @@ final class ControllerCoordinator {
         set { motionControlEnabled = newValue == .motion }
     }
     var canUseMotionSteering: Bool {
-        motionSampler.isAvailable && requestedInputs.contains(.orientation)
+        input.available && requestedInputs.contains(.orientation)
             && controllerScreen?.components.contains {
                 if case .axisSurface = $0 { true } else { false }
             } == true
     }
     var usesMotionSteering: Bool { motionControlEnabled && canUseMotionSteering }
-    private(set) var touchGestureGeneration = 0
+    var touchGestureGeneration: Int { input.touchGestureGeneration }
     /// Swipe (trackpad) touch style: arrow pads become swipe pads and drag
     /// surfaces move relatively instead of jumping to the finger.
     var swipeControlsEnabled: Bool {
@@ -207,11 +165,7 @@ final class ControllerCoordinator {
     var deviceEffectsEnabled: Bool {
         didSet {
             defaults.set(deviceEffectsEnabled, forKey: "partybox.deviceEffectsEnabled")
-            if !deviceEffectsEnabled {
-                currentDeviceCue = nil
-                deviceCueTask?.cancel()
-                deviceCueTask = nil
-            }
+            if !deviceEffectsEnabled { effects.reset() }
         }
     }
     var hapticsEnabled: Bool {
@@ -227,14 +181,13 @@ final class ControllerCoordinator {
     }
     private(set) var motionNeutralProjectionX: Float
     private(set) var motionNeutralProjectionY: Float
-    private(set) var canCalibrateMotion = false
-    private(set) var motionCalibrationStatus: MotionCalibrationStatus = .initializing
+    var canCalibrateMotion: Bool { input.canCalibrateMotion }
+    var motionCalibrationStatus: MotionCalibrationStatus { input.motionCalibrationStatus }
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let historyStore: JSONRecordStore<PersonalMatchRecord>
     @ObservationIgnored private let cupHistoryStore: JSONRecordStore<PersonalCupRecord>
     @ObservationIgnored private let historyQueue = PersonalHistoryQueue()
-    @ObservationIgnored private let motionSampler: any MotionSampling
     @ObservationIgnored private let diagnosticsExporter: DiagnosticsExporter
     @ObservationIgnored private let logger = Logger(subsystem: "PartyBoxController", category: "ControllerCoordinator")
     @ObservationIgnored private var eventTask: Task<Void, Never>?
@@ -242,14 +195,6 @@ final class ControllerCoordinator {
     @ObservationIgnored private var discoveryHelpTask: Task<Void, Never>?
     @ObservationIgnored private var discoveryHelpGeneration: UUID?
     @ObservationIgnored private var stopOperation: (id: UUID, task: Task<Void, Never>)?
-    @ObservationIgnored private var motionCaptureGeneration: UUID?
-    @ObservationIgnored private var motionRetryTask: Task<Void, Never>?
-    @ObservationIgnored private var motionRetryBackoff = MotionRetryBackoff()
-    @ObservationIgnored private var motionSampleTolerance = MotionSampleTolerance()
-    @ObservationIgnored private var latestMotionOrientation: OrientationQuaternion?
-    @ObservationIgnored private var isMotionSettingsVisible = false
-    @ObservationIgnored private var isPublishingMotionInput = false
-    @ObservationIgnored private var deviceCueTask: Task<Void, Never>?
     @ObservationIgnored private var lifecycleGeneration: UUID?
     @ObservationIgnored private var isStarted = false
     @ObservationIgnored private var isSceneActive = true
@@ -271,7 +216,6 @@ final class ControllerCoordinator {
             ?? configuration.defaultsSuite.flatMap(UserDefaults.init(suiteName:))
             ?? .standard
         self.defaults = defaults
-        self.motionSampler = motionSampler ?? CoreMotionSampler()
         if let diagnosticsExporter {
             self.diagnosticsExporter = diagnosticsExporter
         } else if configuration.failDiagnosticsExport {
@@ -313,12 +257,14 @@ final class ControllerCoordinator {
             preferredMark = PlayerMark.defaultMark(for: controllerID)
             defaults.set(preferredMark.rawValue, forKey: "partybox.preferredMark")
         }
-        client = PartyClient(
+        let partyClient = PartyClient(
             controllerID: controllerID,
             displayName: name,
             preferredMark: preferredMark,
             bonjourServiceType: PartyBoxNetwork.serviceType
         )
+        self.client = partyClient
+        input = PhoneInput(client: partyClient, sampler: motionSampler ?? CoreMotionSampler())
         let defaultURL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("PartyBox Controller", isDirectory: true)
             .appendingPathComponent("history-\(controllerID.rawValue.uuidString)-v1.json")
@@ -385,10 +331,8 @@ final class ControllerCoordinator {
         eventTask?.cancel()
         eventTask = nil
         discoveryHelpVisible = false
-        resetMotionSettingsPresentation()
+        input.settingsPresented(false)
         resetSessionPresentation(motionPolicy: .stop)
-        deviceCueTask?.cancel()
-        deviceCueTask = nil
         setIdleTimer(connected: false)
         let id = UUID()
         let task = Task { [client] in await client.stop() }
@@ -472,14 +416,13 @@ final class ControllerCoordinator {
     }
 
     private func resetTouchGestures() {
-        touchGestureGeneration &+= 1
-        client.setAxes(axisX: 0, axisY: 0)
+        input.resetTouch(keepButtons: true)
     }
 
     func sendSpectator(_ action: SpectatorAction) async { await send(.spectator(action)) }
 
     func calibrateMotion() {
-        guard canCalibrateMotion, let orientation = latestMotionOrientation else { return }
+        guard canCalibrateMotion, let orientation = input.latestMotionOrientation else { return }
         motionNeutralProjectionX = orientation.horizontalTiltProjection()
         motionNeutralProjectionY = orientation.verticalTiltProjection()
         defaults.set(Double(motionNeutralProjectionX), forKey: MotionCalibrationDefaults.projectionX)
@@ -489,14 +432,13 @@ final class ControllerCoordinator {
             forKey: MotionCalibrationDefaults.projectionVersion
         )
         client.setAxes(axisX: 0, axisY: 0)
+        updateMotionCapture()
         play(.success)
     }
 
     func motionSettingsPresentationChanged(isPresented: Bool) {
-        if isPresented { isMotionSettingsVisible = true }
-        else { resetMotionSettingsPresentation() }
+        input.settingsPresented(isPresented)
         updateMotionCapture()
-        updateMotionCalibrationStatus()
     }
 
     func makeRedactedDiagnosticsFile() async throws -> DiagnosticsExport {
@@ -602,13 +544,12 @@ final class ControllerCoordinator {
         case let .application(payload):
             guard let presentation = try? PartyBoxWireCodec.decode(HostPresentation.self, from: payload) else { return }
             switch presentation {
-            case .roster(let players): roster = players
+            case .roster(let players): self.presentation.roster = players
             case .layout(let value):
-                if layout != value, layout.isGame || value.isGame {
-                    touchGestureGeneration &+= 1
-                    client.setInput(axisX: 0, axisY: 0, buttons: [])
+                if self.presentation.install(value) {
+                    input.resetTouch(keepButtons: false)
+                    effects.reset()
                 }
-                layout = value
                 updateMotionCapture()
             case .haptic(let pattern): play(pattern)
             case .deviceCue(let cue): show(cue)
@@ -630,61 +571,20 @@ final class ControllerCoordinator {
     }
 
     private func resetSessionPresentation(motionPolicy: SessionMotionResetPolicy) {
-        if motionPolicy == .stop { stopMotionCapture() }
-        resetTouchGestures()
-        layout = .lobby(.waiting)
-        roster = []
-        currentDeviceCue = nil
-        deviceCueTask?.cancel()
-        deviceCueTask = nil
-        guard motionPolicy == .preserveSettingsCapture else { return }
-        motionSampleTolerance.reset()
-        latestMotionOrientation = nil
-        canCalibrateMotion = false
-        stopPublishingMotionInput()
-        updateMotionCalibrationStatus()
-        updateMotionCapture()
+        let preserve = motionPolicy == .preserveSettingsCapture
+        presentation = PhonePresentation()
+        effects.reset()
+        input.resetSession(keepCapture: preserve)
+        if preserve { updateMotionCapture() }
     }
 
     private func play(_ pattern: HapticPattern) {
-        guard !configuration.disableEffects, hapticsEnabled else { return }
-        switch pattern {
-        case .lightImpact: UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.65)
-        case .heavyImpact: UIImpactFeedbackGenerator(style: .heavy).impactOccurred(intensity: 1)
-        case .error: UINotificationFeedbackGenerator().notificationOccurred(.error)
-        case .success: UINotificationFeedbackGenerator().notificationOccurred(.success)
-        }
+        effects.play(pattern, enabled: !configuration.disableEffects && hapticsEnabled)
     }
 
     private func show(_ cue: DeviceCue) {
-        let policy = Self.deviceCueDeliveryPolicy(
-            effectsGloballyDisabled: configuration.disableEffects,
-            deviceEffectsEnabled: deviceEffectsEnabled,
-            hapticsEnabled: hapticsEnabled,
-            containsHaptic: cue.haptic != nil
-        )
-        if policy.playsHaptic, let haptic = cue.haptic { play(haptic) }
-        guard policy.presentsColor else { return }
-        currentDeviceCue = cue
-        deviceCueTask?.cancel()
-        deviceCueTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .milliseconds(cue.durationMilliseconds))
-            guard !Task.isCancelled, self?.currentDeviceCue?.id == cue.id else { return }
-            self?.currentDeviceCue = nil
-            self?.deviceCueTask = nil
-        }
-    }
-
-    static func deviceCueDeliveryPolicy(
-        effectsGloballyDisabled: Bool,
-        deviceEffectsEnabled: Bool,
-        hapticsEnabled: Bool,
-        containsHaptic: Bool
-    ) -> DeviceCueDeliveryPolicy {
-        DeviceCueDeliveryPolicy(
-            playsHaptic: !effectsGloballyDisabled && hapticsEnabled && containsHaptic,
-            presentsColor: !effectsGloballyDisabled && deviceEffectsEnabled
-        )
+        effects.show(cue, disabled: configuration.disableEffects,
+                     deviceEffectsEnabled: deviceEffectsEnabled, hapticsEnabled: hapticsEnabled)
     }
 
     private var requestedInputs: RequestedInputs {
@@ -744,103 +644,11 @@ final class ControllerCoordinator {
     }
 
     private func updateMotionCapture() {
-        let requestsMotion = requestedInputs.contains(.orientation)
-        if !usesMotionSteering { stopPublishingMotionInput() }
-        let shouldRun = isStarted && isSceneActive && isConnected
-            && motionControlEnabled && (requestsMotion || isMotionSettingsVisible)
-            && motionSampler.isAvailable
-        guard shouldRun else {
-            stopMotionCapture()
-            return
-        }
-        guard !motionSampler.isActive else { return }
-        guard motionRetryTask == nil else { return }
-        let generation = UUID()
-        motionCaptureGeneration = generation
-        motionSampler.start { [weak self] sample in
-            guard let self, self.motionCaptureGeneration == generation else { return }
-            switch sample {
-            case .failure:
-                self.handleMotionCaptureFailure(generation: generation)
-            case .missing:
-                if self.motionSampleTolerance.recordMissingSample() {
-                    self.handleMotionCaptureFailure(generation: generation)
-                }
-            case .orientation(let sampledOrientation):
-                guard let orientation = sampledOrientation.normalized else {
-                    if self.motionSampleTolerance.recordMissingSample() {
-                        self.handleMotionCaptureFailure(generation: generation)
-                    }
-                    return
-                }
-                self.motionSampleTolerance.recordSuccessfulSample()
-                self.motionRetryBackoff.recordSuccessfulSample()
-                if self.isMotionSettingsVisible {
-                    self.latestMotionOrientation = orientation
-                    if !self.canCalibrateMotion {
-                        self.canCalibrateMotion = true
-                        self.motionCalibrationStatus = .ready
-                    }
-                }
-                guard self.usesMotionSteering else { return }
-                let axes = orientation.tiltAxes(
-                    horizontalNeutral: self.motionNeutralProjectionX,
-                    verticalNeutral: self.motionNeutralProjectionY
-                )
-                self.client.setAxes(
-                    axisX: axes.horizontal,
-                    axisY: axes.vertical
-                )
-                self.client.setOrientation(orientation)
-                self.isPublishingMotionInput = true
-            }
-        }
-    }
-
-    private func stopMotionCapture() {
-        motionCaptureGeneration = nil
-        motionRetryTask?.cancel()
-        motionRetryTask = nil
-        motionRetryBackoff.reset()
-        motionSampleTolerance.reset()
-        if motionSampler.isActive { motionSampler.stop() }
-        latestMotionOrientation = nil
-        canCalibrateMotion = false
-        stopPublishingMotionInput()
-        updateMotionCalibrationStatus()
-    }
-
-    private func stopPublishingMotionInput() {
-        if isPublishingMotionInput {
-            client.setAxes(axisX: 0, axisY: 0)
-            isPublishingMotionInput = false
-        }
-        client.setOrientation(.identity, available: false)
-    }
-
-    private func resetMotionSettingsPresentation() {
-        isMotionSettingsVisible = false
-        latestMotionOrientation = nil
-        canCalibrateMotion = false
-        motionCalibrationStatus = .initializing
-    }
-
-    private func updateMotionCalibrationStatus() {
-        guard isMotionSettingsVisible else {
-            motionCalibrationStatus = .initializing
-            return
-        }
-        guard motionSampler.isAvailable else {
-            motionCalibrationStatus = .unavailable
-            return
-        }
-        if motionRetryTask != nil {
-            motionCalibrationStatus = .retrying
-        } else if canCalibrateMotion {
-            motionCalibrationStatus = .ready
-        } else {
-            motionCalibrationStatus = .initializing
-        }
+        input.update(
+            active: isStarted && isSceneActive && isConnected && motionControlEnabled,
+            steering: usesMotionSteering, requested: requestedInputs.contains(.orientation),
+            neutralX: motionNeutralProjectionX, neutralY: motionNeutralProjectionY
+        )
     }
 
     private static func resetLegacyMotionCalibration(in defaults: UserDefaults) {
@@ -865,35 +673,6 @@ final class ControllerCoordinator {
             defaults.set(-defaults.double(forKey: keys.projectionY), forKey: keys.projectionY)
         }
         defaults.set(keys.currentProjectionVersion, forKey: keys.projectionVersion)
-    }
-
-    private func handleMotionCaptureFailure(generation: UUID) {
-        guard motionCaptureGeneration == generation else { return }
-        motionCaptureGeneration = nil
-        motionSampleTolerance.reset()
-        if motionSampler.isActive { motionSampler.stop() }
-        latestMotionOrientation = nil
-        canCalibrateMotion = false
-        stopPublishingMotionInput()
-        guard motionRetryTask == nil else { return }
-        let delay = motionRetryBackoff.recordFailure()
-        motionRetryTask = Task { @MainActor [weak self] in
-            do {
-                try await Task.sleep(for: delay)
-            } catch {
-                return
-            }
-            guard let self, !Task.isCancelled else { return }
-            self.motionRetryTask = nil
-            self.updateMotionCalibrationStatus()
-            self.updateMotionCapture()
-        }
-        updateMotionCalibrationStatus()
-    }
-
-    static func motionRetryDelay(failureCount: Int) -> Duration {
-        let exponent = min(max(failureCount - 1, 0), MotionRetryBackoff.maximumRetryExponent)
-        return .seconds(1 << exponent)
     }
 
     private func startEventTask() {
@@ -1017,7 +796,7 @@ final class ControllerCoordinator {
         )
         let host = try? DiscoveredHost(host: "127.0.0.1", port: 49_999, name: "Living Room PartyBox", protocolVersion: PartyNetConstants.protocolVersion, instanceID: UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE"))
         let incompatible = try? DiscoveredHost(host: "127.0.0.1", port: 49_998, name: "Old PartyBox", protocolVersion: 999, instanceID: UUID(uuidString: "11111111-2222-3333-4444-555555555555"))
-        roster = players
+        presentation.roster = players
         // Fixtures fully determine the touch style so scenarios never leak into each other.
         swipeControlsEnabled = scenario.hasSuffix("-swipe")
         switch scenario {
@@ -1026,13 +805,13 @@ final class ControllerCoordinator {
         case "connecting": client.configureFixture(state: .connecting("Living Room PartyBox"))
         case "lobby":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: currentPlayer)
-            layout = .lobby(captainLobby)
+            presentation.layout = .lobby(captainLobby)
         case "lobby-member":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: member)
-            layout = .lobby(memberLobby)
+            presentation.layout = .lobby(memberLobby)
         case "menu":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: currentPlayer)
-            layout = .menu(.init(
+            presentation.layout = .menu(.init(
                 items: ["FOUR-WAY PONG", "SNAKE PIT", "LAST LIGHT", "BUMPER BRAWL", "PAINT RUSH", "SKY HOP", "HOT FUSE", "TURBO LOOP", "PARTY CUP", "HISTORY & LEADERBOARD"],
                 details: ["Pong, expanded", "Light cycles", "Dodge the red", "Shrinking ice", "Turf war", "Tap to flap", "Pass the bomb", "Five laps", "Three-event championship", "Your night"],
                 selected: 0,
@@ -1040,7 +819,7 @@ final class ControllerCoordinator {
             ))
         case "menu-member":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: member)
-            layout = .menu(.init(
+            presentation.layout = .menu(.init(
                 items: ["FOUR-WAY PONG", "SNAKE PIT", "LAST LIGHT", "BUMPER BRAWL", "PAINT RUSH", "SKY HOP", "HOT FUSE", "TURBO LOOP", "PARTY CUP", "HISTORY & LEADERBOARD"],
                 details: ["Pong, expanded", "Light cycles", "Dodge the red", "Shrinking ice", "Turf war", "Tap to flap", "Pass the bomb", "Five laps", "Three-event championship", "Your night"],
                 selected: 0,
@@ -1053,7 +832,7 @@ final class ControllerCoordinator {
                 .text(.init(id: "player", text: "P1 Ada", style: .headline)),
                 .axisSurface(.init(id: "controller.paddle.track", binding: .horizontal, instruction: "DRAG TO MOVE")),
             ])
-            layout = .game(.init(gameID: "pong", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
+            presentation.layout = .game(.init(gameID: "pong", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
         case "pong-bench":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: currentPlayer)
             let screen = ControllerScreen(
@@ -1065,7 +844,7 @@ final class ControllerCoordinator {
                     .text(.init(id: "pong.bench.rule", text: "YOU'RE IN WHEN A PADDLE FALLS", style: .caption)),
                 ]
             )
-            layout = .game(.init(gameID: "pong", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
+            presentation.layout = .game(.init(gameID: "pong", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
         case "snake-pit", "snake-pit-swipe":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: currentPlayer)
             let screen = ControllerScreen(
@@ -1076,7 +855,7 @@ final class ControllerCoordinator {
                     .directionPad(.init(id: "snake.direction", instruction: "TAP OR SWIPE TO TURN")),
                 ]
             )
-            layout = .game(.init(gameID: "snake-pit", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
+            presentation.layout = .game(.init(gameID: "snake-pit", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
         case "last-light", "last-light-swipe":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: currentPlayer)
             let screen = ControllerScreen(
@@ -1088,7 +867,7 @@ final class ControllerCoordinator {
                     .axisSurface(.init(id: "light.steer", binding: .twoDimensional, instruction: "DRAG WHERE TO GO", swipe: .relative)),
                 ]
             )
-            layout = .game(.init(gameID: "last-light", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
+            presentation.layout = .game(.init(gameID: "last-light", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
         case "bumper-brawl", "bumper-brawl-swipe":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: currentPlayer)
             let screen = ControllerScreen(
@@ -1102,7 +881,7 @@ final class ControllerCoordinator {
                     .actionButton(.init(id: "bumper.dash", label: "DASH", route: .game("bumper.dash"))),
                 ]
             )
-            layout = .game(.init(gameID: "bumper-brawl", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
+            presentation.layout = .game(.init(gameID: "bumper-brawl", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
         case "paint-rush":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: currentPlayer)
             let screen = ControllerScreen(
@@ -1114,7 +893,7 @@ final class ControllerCoordinator {
                     .axisSurface(.init(id: "paint.steer", binding: .twoDimensional, instruction: "DRAG TO MOVE", swipe: .heading)),
                 ]
             )
-            layout = .game(.init(gameID: "paint-rush", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
+            presentation.layout = .game(.init(gameID: "paint-rush", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
         case "sky-hop":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: currentPlayer)
             let screen = ControllerScreen(
@@ -1125,7 +904,7 @@ final class ControllerCoordinator {
                     .actionButton(.init(id: "sky.flap", label: "FLAP", route: .game("sky.flap"))),
                 ]
             )
-            layout = .game(.init(gameID: "sky-hop", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
+            presentation.layout = .game(.init(gameID: "sky-hop", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
         case "hot-fuse":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: currentPlayer)
             let screen = ControllerScreen(
@@ -1137,7 +916,7 @@ final class ControllerCoordinator {
                     .axisSurface(.init(id: "fuse.steer", binding: .twoDimensional, instruction: "DRAG TO RUN", swipe: .heading)),
                 ]
             )
-            layout = .game(.init(gameID: "hot-fuse", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
+            presentation.layout = .game(.init(gameID: "hot-fuse", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
         case "turbo-loop":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: currentPlayer)
             let screen = ControllerScreen(
@@ -1149,17 +928,17 @@ final class ControllerCoordinator {
                     .axisSurface(.init(id: "turbo.steer", binding: .twoDimensional, instruction: "POINT WHERE TO DRIVE", swipe: .heading)),
                 ]
             )
-            layout = .game(.init(gameID: "turbo-loop", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
+            presentation.layout = .game(.init(gameID: "turbo-loop", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
         case "spectator":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: currentPlayer)
             let game = GameDescriptor(id: "pong", title: "Pong", summary: "Winner stays", minimumPlayers: 1, maximumPlayers: 4, modifiers: [
                 .init(id: "fast-ball", title: "Fast Ball", detail: "+25% initial speed")
             ])
             let screen = SpectatorScreenFactory.make(game: game, state: .init(role: .waiting(position: 2), choices: game.modifiers, tallies: [:], selection: nil))
-            layout = .game(.init(gameID: "pong", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
+            presentation.layout = .game(.init(gameID: "pong", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
         case "game-over":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: currentPlayer)
-            layout = .gameOver(.init(
+            presentation.layout = .gameOver(.init(
                 title: "P1 ADA WINS",
                 subtitle: "Select to play again",
                 control: captainControl,
@@ -1167,7 +946,7 @@ final class ControllerCoordinator {
             ))
         case "game-over-member":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: member)
-            layout = .gameOver(.init(
+            presentation.layout = .gameOver(.init(
                 title: "P1 ADA WINS",
                 subtitle: "Select to play again",
                 control: memberControl,
@@ -1175,7 +954,7 @@ final class ControllerCoordinator {
             ))
         case "history", "cup-history", "cup-results":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: currentPlayer)
-            layout = .historyNavigation
+            presentation.layout = .historyNavigation
             if scenario == "cup-history" {
                 let id = ControllerID()
                 let standings = zip([id, ControllerID()], players).map { id, player in
@@ -1211,7 +990,7 @@ final class ControllerCoordinator {
         case "connection-loss": client.configureFixture(state: .disconnected("The host is no longer reachable."), player: currentPlayer)
         default:
             client.configureFixture(state: .connected("Living Room PartyBox"), player: currentPlayer)
-            layout = .lobby(.waiting)
+            presentation.layout = .lobby(.waiting)
         }
     }
 #endif

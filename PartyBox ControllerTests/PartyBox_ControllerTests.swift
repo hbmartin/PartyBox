@@ -1226,6 +1226,28 @@ struct PartyBox_ControllerTests {
         #expect(backoff.recordFailure() == .seconds(1))
     }
 
+    @Test func repeatedLayoutPreservesTouchAndSessionResetReleasesHeldControls() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let phone = ControllerCoordinator(configuration: .init(arguments: [
+                "PartyBox Controller", "--ui-testing", "--scenario", "paddle-bottom", "--disable-effects",
+            ]))
+            await phone.start()
+            let payload = try PartyBoxWireCodec.encode(HostPresentation.layout(phone.layout))
+            let generation = phone.touchGestureGeneration
+            phone.client.setInput(axisX: 0.5, axisY: 0.2, buttons: .primary)
+            await phone.handleForTesting(.application(payload))
+            #expect(phone.touchGestureGeneration == generation)
+            #expect(phone.client.inputAxisX == 0.5 && phone.client.inputButtons == .primary)
+            await phone.handleForTesting(.sessionReset)
+            #expect(phone.controllerScreen == nil && phone.roster.isEmpty)
+            #expect(phone.touchGestureGeneration != generation)
+            #expect(phone.client.inputButtons.isEmpty && phone.client.inputAxisX == 0)
+            await phone.stop()
+        }
+    }
+
     @Test func passiveLayoutRefreshDoesNotNeutralizeTouchInput() async {
         await withDependencies {
             $0.continuousClock = ContinuousClock()
