@@ -233,7 +233,7 @@ final class ControllerCoordinator {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let historyStore: JSONRecordStore<PersonalMatchRecord>
     @ObservationIgnored private let cupHistoryStore: JSONRecordStore<PersonalCupRecord>
-    @ObservationIgnored private var historyOperation: (id: UUID, task: Task<Void, Never>)?
+    @ObservationIgnored private let historyQueue = PersonalHistoryQueue()
     @ObservationIgnored private let motionSampler: any MotionSampling
     @ObservationIgnored private let diagnosticsExporter: DiagnosticsExporter
     @ObservationIgnored private let logger = Logger(subsystem: "PartyBoxController", category: "ControllerCoordinator")
@@ -254,6 +254,7 @@ final class ControllerCoordinator {
     @ObservationIgnored private var isStarted = false
     @ObservationIgnored private var isSceneActive = true
 #if DEBUG
+    @ObservationIgnored var writeCheckpointForTesting: (@MainActor () async -> Void)?
     @ObservationIgnored private var startLoadCheckpointForTesting: (@MainActor () async -> Void)?
 #endif
 
@@ -340,7 +341,7 @@ final class ControllerCoordinator {
         let generation = UUID()
         lifecycleGeneration = generation
         isStarted = true
-        await updateHistory { [self] in await loadPersonalHistory(generation: generation) }
+        await historyQueue.submit { [self] in await loadPersonalHistory(generation: generation) }.value
         guard isStarted, lifecycleGeneration == generation else { return }
 #if DEBUG
         if let scenario = configuration.scenario {
@@ -536,7 +537,7 @@ final class ControllerCoordinator {
     }
 
     func clearPersonalHistory() async {
-        await updateHistory { [self] in await clearSavedHistory() }
+        await historyQueue.submit { [self] in await clearSavedHistory() }.value
     }
 
     private func clearSavedHistory() async {
@@ -581,7 +582,7 @@ final class ControllerCoordinator {
 
     private func setIdleTimer(connected: Bool) { UIApplication.shared.isIdleTimerDisabled = connected }
 
-    private func handle(_ event: ClientEvent) async {
+    private func handle(_ event: ClientEvent) {
         guard isStarted else { return }
         switch event {
         case let .application(payload):
@@ -598,9 +599,9 @@ final class ControllerCoordinator {
             case .haptic(let pattern): play(pattern)
             case .deviceCue(let cue): show(cue)
             case .matchCompleted(let record), .matchDrawn(let record):
-                await appendPersonalHistory(record)
+                historyQueue.submit { [self] in await savePersonalMatch(record) }
             case .cupCompleted(let record):
-                await appendPersonalCupHistory(record)
+                historyQueue.submit { [self] in await savePersonalCup(record) }
             }
         case let .hostsChanged(hosts):
             if hosts.isEmpty {
@@ -678,19 +679,6 @@ final class ControllerCoordinator {
         controllerScreen?.requestedInputs ?? []
     }
 
-    private func updateHistory(_ update: @escaping @MainActor () async -> Void) async {
-        // Keep the store operation and its visible update in the same order.
-        let previous = historyOperation?.task
-        let id = UUID()
-        let task = Task { @MainActor in
-            await previous?.value
-            await update()
-        }
-        historyOperation = (id, task)
-        await task.value
-        if historyOperation?.id == id { historyOperation = nil }
-    }
-
     private func loadPersonalHistory(generation: UUID) async {
         async let storedMatches = historyStore.all()
         async let storedCups = cupHistoryStore.all()
@@ -703,11 +691,13 @@ final class ControllerCoordinator {
         personalCupHistory = cups.sorted { $0.endedAt > $1.endedAt }
     }
 
-    private func appendPersonalHistory(_ record: PersonalMatchRecord) async {
-        await updateHistory { [self] in await savePersonalMatch(record) }
-    }
-
     private func savePersonalMatch(_ record: PersonalMatchRecord) async {
+#if DEBUG
+        if let checkpoint = writeCheckpointForTesting {
+            writeCheckpointForTesting = nil
+            await checkpoint()
+        }
+#endif
         let result = await historyStore.append(record)
         guard result.wasInserted else { return }
         if !personalHistory.contains(where: { $0.id == record.id }) {
@@ -721,11 +711,13 @@ final class ControllerCoordinator {
         }
     }
 
-    private func appendPersonalCupHistory(_ record: PersonalCupRecord) async {
-        await updateHistory { [self] in await savePersonalCup(record) }
-    }
-
     private func savePersonalCup(_ record: PersonalCupRecord) async {
+#if DEBUG
+        if let checkpoint = writeCheckpointForTesting {
+            writeCheckpointForTesting = nil
+            await checkpoint()
+        }
+#endif
         let result = await cupHistoryStore.append(record)
         guard result.wasInserted else { return }
         if !personalCupHistory.contains(where: { $0.id == record.id }) {
@@ -901,7 +893,8 @@ final class ControllerCoordinator {
         eventTask = Task { [weak self] in
             for await event in stream {
                 guard let self else { return }
-                await self.handle(event)
+                guard self.eventGeneration == generation else { return }
+                self.handle(event)
             }
             self?.restartEventTaskIfNeeded(generation: generation, cancelConsumer: false)
         }
@@ -938,11 +931,11 @@ final class ControllerCoordinator {
 
 #if DEBUG
     func appendPersonalHistoryForTesting(_ record: PersonalMatchRecord) async {
-        await appendPersonalHistory(record)
+        await historyQueue.submit { [self] in await savePersonalMatch(record) }.value
     }
 
     func appendPersonalCupHistoryForTesting(_ record: PersonalCupRecord) async {
-        await appendPersonalCupHistory(record)
+        await historyQueue.submit { [self] in await savePersonalCup(record) }.value
     }
 
     func setStartLoadCheckpointForTesting(_ checkpoint: (@MainActor () async -> Void)?) {
@@ -954,8 +947,10 @@ final class ControllerCoordinator {
     }
 
     func handleForTesting(_ event: ClientEvent) async {
-        await handle(event)
+        handle(event)
     }
+
+    func drainPersonalHistoryForTesting() async { await historyQueue.drain() }
 
     private func applyFixture(scenario: String) {
         let players = (0..<4).map { index in

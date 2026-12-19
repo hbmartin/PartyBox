@@ -765,6 +765,49 @@ struct PartyBox_ControllerTests {
         }
     }
 
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func blockedPersonalWriteAllowsLayoutResetAndDeduplication(cup: Bool) async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let phone = ControllerCoordinator(configuration: .init(arguments: [
+                "PartyBox Controller", "--ui-testing", "--scenario", "menu", "--disable-effects",
+            ]))
+            await phone.start()
+            let id = phone.client.controllerID
+            let match = PersonalMatchRecord(record: MatchRecord(
+                gameID: "pong", gameTitle: "Pong", endedAt: .distantPast, durationSeconds: 10,
+                modifierTitle: nil, participants: [
+                    .init(controllerID: id, displayName: "Ada", colorHex: "#32E6FF", outcome: .won),
+                ], metrics: []
+            ), controllerID: id)
+            let trophy = try #require(PersonalCupRecord(record: CupRecord(
+                endedAt: .distantPast, gameIDs: ["pong"], matchRecordIDs: [match.id],
+                standings: [.init(controllerID: id, displayName: "Ada", colorHex: "#32E6FF",
+                                  kind: .human, rank: 1, points: 8, eventWins: 1)]
+            ), controllerID: id))
+            let gate = CleanupGate()
+            defer { gate.release() }
+            phone.writeCheckpointForTesting = { await gate.wait() }
+            let result: HostPresentation = cup ? .cupCompleted(trophy) : .matchCompleted(match)
+            let payload = try PartyBoxWireCodec.encode(result)
+            await phone.handleForTesting(.application(payload))
+            try await waitUntil { gate.isWaiting }
+            await phone.handleForTesting(.application(payload))
+            let layout = try PartyBoxWireCodec.encode(HostPresentation.layout(.historyNavigation))
+            await phone.handleForTesting(.application(layout))
+            #expect(phone.layout == .historyNavigation)
+            await phone.handleForTesting(.sessionReset)
+            #expect(phone.layout == .lobby(.waiting))
+            #expect(phone.personalHistory.isEmpty && phone.personalCupHistory.isEmpty)
+            gate.release()
+            await phone.drainPersonalHistoryForTesting()
+            #expect(phone.personalHistory == (cup ? [] : [match]))
+            #expect(phone.personalCupHistory == (cup ? [trophy] : []))
+            await phone.stop()
+        }
+    }
+
     @Test func controllerKeepsClearedMatchesAndCupsOutOfHistoryAfterRelaunch() async throws {
         try await withDependencies {
             $0.continuousClock = ContinuousClock()
@@ -820,9 +863,11 @@ struct PartyBox_ControllerTests {
             let reader = ControllerCoordinator(defaults: defaults, configuration: configuration, historyFileURL: historyURL)
             await reader.start()
             for payload in replay { await reader.handleForTesting(.application(payload)) }
+            await reader.drainPersonalHistoryForTesting()
             #expect(reader.personalHistory.isEmpty)
             #expect(reader.personalCupHistory.isEmpty)
             for payload in missed { await reader.handleForTesting(.application(payload)) }
+            await reader.drainPersonalHistoryForTesting()
             #expect(reader.personalHistory == [missedMatch])
             #expect(reader.personalCupHistory == [missedCup])
             #expect(reader.historyPersistenceError == nil)
