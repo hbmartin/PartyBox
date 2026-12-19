@@ -183,7 +183,7 @@ normal() {
         cd "$ROOT_DIR/PartyKit"
         run_xcode tvos-partygames -scheme PartyKit-Package \
             -destination "$TVOS_DESTINATION" \
-            -only-testing:PartyGamesTests \
+            -only-testing:PartyGamesTests -only-testing:PartySessionTests \
             -resultBundlePath "$ARTIFACT_DIR/tvos-partygames.xcresult" test
     )
     if [[ -n $TVOS_UDID ]]; then

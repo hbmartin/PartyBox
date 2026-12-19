@@ -9,6 +9,7 @@ let package = Package(
     products: [
         .library(name: "PartyBoxCore", targets: ["PartyBoxCore"]),
         .library(name: "PartyGameRuntime", targets: ["PartyGameRuntime"]),
+        .library(name: "PartySession", targets: ["PartySession"]),
         .library(name: "PartyGames", targets: ["PartyGames"]),
     ],
     dependencies: [
@@ -18,6 +19,13 @@ let package = Package(
         .target(
             name: "PartyBoxCore",
             dependencies: [
+                .product(name: "PartyNet", package: "PartyNet"),
+            ]
+        ),
+        .target(
+            name: "PartySession",
+            dependencies: [
+                "PartyBoxCore",
                 .product(name: "PartyNet", package: "PartyNet"),
             ]
         ),
@@ -39,6 +47,14 @@ let package = Package(
         .testTarget(
             name: "PartyBoxCoreTests",
             dependencies: [
+                "PartyBoxCore",
+                .product(name: "PartyNet", package: "PartyNet"),
+            ]
+        ),
+        .testTarget(
+            name: "PartySessionTests",
+            dependencies: [
+                "PartySession",
                 "PartyBoxCore",
                 .product(name: "PartyNet", package: "PartyNet"),
             ]
