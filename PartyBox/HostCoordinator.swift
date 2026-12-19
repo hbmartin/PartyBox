@@ -561,6 +561,11 @@ final class HostCoordinator: DeliveryEndpoint {
             }
             series.observe(commit)
             for change in commit.changes {
+#if DEBUG
+                if let old = change.previous, old.connectionID != change.current?.connectionID {
+                    botDirector.decisionCounts[old.controllerID] = nil
+                }
+#endif
                 if let old = change.previous, old.admissionID != change.current?.admissionID {
                     expire(old)
                 }
@@ -1134,6 +1139,10 @@ final class HostCoordinator: DeliveryEndpoint {
 
     func setStartCheckpointForTesting(_ checkpoint: (@MainActor () async -> Void)?) {
         startCheckpointForTesting = checkpoint
+    }
+
+    func decisionsForTesting(_ controller: ControllerID) -> UInt64 {
+        botDirector.decisionCounts[controller, default: 0]
     }
 
     var hasHostEventConsumerForTesting: Bool {

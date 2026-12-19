@@ -243,6 +243,9 @@ final class ArcadeInputSampler {
         var inputs: [PlayerID: ArcadeInput] = [:]
         for playerID in players {
             let frame = frames[playerID]
+#if DEBUG
+            if frame != nil { store.recordSampleForTesting(playerID) }
+#endif
             let held = frame?.buttons.contains(.primary) ?? false
             let rising = held && !(heldButtons[playerID] ?? false)
             heldButtons[playerID] = held

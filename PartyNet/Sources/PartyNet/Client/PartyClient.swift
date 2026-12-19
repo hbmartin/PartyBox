@@ -74,6 +74,12 @@ public final class PartyClient {
     private var isExplicitlyDisconnected = false
     private var isStopped = false
 #if DEBUG
+    public func inputSendProgressForTesting() async -> InputSendProgress? {
+        guard let id = connectionID else { return nil }
+        let progress = await transport.progress(for: id)
+        return connectionID == id ? progress : nil
+    }
+
     private var injectedHosts: [DiscoveredHost] = []
 #endif
 

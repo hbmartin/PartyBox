@@ -36,6 +36,18 @@ public final class InputStore: Sendable {
     }
 
     private let state = Mutex(State())
+#if DEBUG
+    // Frame enumeration already holds the frame mutex.
+    private let samples = Mutex<[PlayerID: UInt64]>([:])
+
+    public func recordSampleForTesting(_ playerID: PlayerID) {
+        samples.withLock { $0[playerID, default: 0] &+= 1 }
+    }
+
+    public func sampleCountForTesting(_ playerID: PlayerID) -> UInt64 {
+        samples.withLock { $0[playerID, default: 0] }
+    }
+#endif
 
     public init() {}
 
@@ -99,6 +111,9 @@ public final class InputStore: Sendable {
         state.withLock { state in
             state.frames.removeValue(forKey: playerID)
             state.activity.removeValue(forKey: playerID)
+#if DEBUG
+            samples.withLock { $0[playerID] = nil }
+#endif
         }
     }
 
@@ -106,6 +121,9 @@ public final class InputStore: Sendable {
         state.withLock {
             $0.frames.removeAll()
             $0.activity.removeAll()
+#if DEBUG
+            samples.withLock { $0.removeAll() }
+#endif
         }
     }
 

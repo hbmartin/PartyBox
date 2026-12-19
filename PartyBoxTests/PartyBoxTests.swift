@@ -5,6 +5,7 @@ import PartyBoxCore
 import PartyGameRuntime
 import PartyGames
 import PartySession
+import SpriteKit
 import Testing
 @testable import PartyBox
 @testable import PartyNet
@@ -3143,6 +3144,107 @@ struct PartyBoxTests {
         }
     }
 
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func loopbackStageProgressAcrossMatches(reuseHost: Bool) async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            for hostIndex in 0..<(reuseHost ? 1 : 2) {
+                let coordinator = HostCoordinator(configuration: .init(arguments: [
+                    "PartyBox", "--ui-testing", "--disable-effects", "--seed", "42", "--bot-count", "6",
+                ]))
+                let host = coordinator.host
+                let captain = PartyClient(displayName: "Captain")
+                try await withHostCleanup(coordinator, clients: [captain]) {
+                    await coordinator.start()
+                    let port = try #require(host.port)
+                    await captain.connect(host: "127.0.0.1", port: port)
+                    try await waitUntil(timeout: .seconds(5)) {
+                        coordinator.connectedHumanCount == 1 && coordinator.activeBotCount == 6
+                            && coordinator.readyBotClientCountForTesting == 6
+                    }
+                    let captainID = try #require(captain.player?.id)
+                    coordinator.perform(.select)
+                    for matchIndex in 0..<(reuseHost ? 2 : 1) {
+                        coordinator.perform(.select)
+                        try #require(coordinator.phase == .playing)
+                        let scene = try #require(coordinator.currentScene)
+                        var before: [PlayerID: BotTrace] = [:]
+                        for bot in coordinator.botClientsForTesting {
+                            let trace = try await traceBot(bot, coordinator)
+                            before[trace.seat] = trace
+                        }
+                        let clock = ContinuousClock()
+                        let start = clock.now
+                        repeat {
+                            let elapsed = start.duration(to: clock.now).components
+                            scene.update(Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18)
+                            try await clock.sleep(for: .milliseconds(16))
+                        } while start.duration(to: clock.now) < .seconds(1)
+                        for bot in coordinator.botClientsForTesting {
+                            let trace = try await traceBot(bot, coordinator)
+                            let previous = try #require(before[trace.seat])
+                            let advanced = trace.advanced(from: previous)
+                            let line = "reuse=\(reuseHost) host=\(hostIndex) match=\(matchIndex) \(advanced)"
+                            print(line)
+                            #expect(advanced.firstStall == nil, "\(line)")
+                        }
+                        await coordinator.finishCurrentMatchForTesting(
+                            gameOutcome(for: host.players, winner: captainID)
+                        )
+                    }
+                }
+                #expect(host.port == nil)
+                #expect(!coordinator.hasHostEventConsumerForTesting)
+                print("reuse=\(reuseHost) host=\(hostIndex) stopped=\(host.port == nil)")
+            }
+        }
+    }
+
+    private nonisolated struct BotTrace: CustomStringConvertible {
+        let seat: PlayerID
+        let connection: UUID
+        let benched: Bool
+        let stages: [UInt64]
+        let errors: UInt64
+        static let labels = ["decision", "loop", "attempt", "completed", "accepted", "sample"]
+        var firstStall: String? {
+            if benched { return nil }
+            return zip(Self.labels, stages).first { $0.1 == 0 }?.0
+        }
+
+        var description: String {
+            let counts = zip(Self.labels, stages).map { "\($0.0)=\($0.1)" }.joined(separator: " ")
+            return "seat=\(seat.rawValue) connection=\(connection) bench=\(benched) \(counts) errors=\(errors) stall=\(firstStall ?? "none")"
+        }
+
+        func advanced(from previous: Self) -> Self {
+            guard previous.connection == connection else { return self }
+            return Self(seat: seat, connection: connection, benched: benched,
+                        stages: zip(stages, previous.stages).map { $0 >= $1 ? $0 - $1 : 0 },
+                        errors: errors >= previous.errors ? errors - previous.errors : 0)
+        }
+    }
+
+    private func traceBot(_ bot: PartyClient, _ coordinator: HostCoordinator) async throws -> BotTrace {
+        let host = coordinator.host
+        let seat = try #require(bot.player?.id)
+        let connection = try #require(host.applicationConnectionID(for: seat))
+        let sent = await bot.inputSendProgressForTesting()
+        let progress = try #require(sent)
+        try #require(host.applicationConnectionID(for: seat) == connection)
+        try #require(host.controllerID(for: seat) == bot.controllerID)
+        let accepted = host.inputs.activitySnapshot().first { $0.playerID == seat }?.acceptedFrameCount ?? 0
+        let benched = paddleLayoutID(of: seat, coordinator: coordinator) == "controller.layout.pong.bench"
+        return BotTrace(
+            seat: seat, connection: connection, benched: benched,
+            stages: [
+                coordinator.decisionsForTesting(bot.controllerID), progress.iterations,
+                progress.attempts, progress.completed, accepted, host.inputs.sampleCountForTesting(seat),
+            ], errors: progress.errors
+        )
+    }
+
     @Test func botInputProgressUsesTheWelcomedConnection() {
         let firstBot = ControllerID()
         let secondBot = ControllerID()
@@ -3575,7 +3677,7 @@ struct PartyBoxTests {
             let label = playerID.map { "P\($0.rawValue)" } ?? "no player"
             let before = baseline[bot.controllerID].map { String($0.count) } ?? "no session"
             let current = accepted[bot.controllerID].map { String($0.count) } ?? "no session"
-            return "\(bot.displayName) \(label) state=\(bot.state) sent=\(bot.inputFramesSent)"
+            return "\(label) sent=\(bot.inputFramesSent)"
                 + " udp=\(bot.udpInputFramesSent) tcp=\(bot.tcpInputFramesSent)"
                 + " tcpFallback=\(bot.usesTCPFallback) accepted=\(before)->\(current)"
         }
