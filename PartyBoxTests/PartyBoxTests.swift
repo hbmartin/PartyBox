@@ -3048,40 +3048,41 @@ struct PartyBoxTests {
             $0.continuousClock = ContinuousClock()
         } operation: {
             let coordinator = isolatedHostCoordinator()
-            await coordinator.start()
-            let port = try #require(coordinator.host.port)
             let first = PartyClient(displayName: "First")
             let second = PartyClient(displayName: "Second")
             let third = PartyClient(displayName: "Third")
             let fourth = PartyClient(displayName: "Fourth")
-            await first.connect(host: "127.0.0.1", port: port)
-            await second.connect(host: "127.0.0.1", port: port)
-            await third.connect(host: "127.0.0.1", port: port)
-            await fourth.connect(host: "127.0.0.1", port: port)
-            try await waitUntil { coordinator.connectedHumanCount == 4 }
-            let firstID = try #require(first.player?.id)
-            let secondID = try #require(second.player?.id)
-            #expect(coordinator.captainID == firstID)
+            try await withHostCleanup(coordinator, clients: [first, second, third, fourth]) {
+                await coordinator.start()
+                let port = try #require(coordinator.host.port)
+                await first.connect(host: "127.0.0.1", port: port)
+                await second.connect(host: "127.0.0.1", port: port)
+                await third.connect(host: "127.0.0.1", port: port)
+                await fourth.connect(host: "127.0.0.1", port: port)
+                try await waitUntil { coordinator.connectedHumanCount == 4 }
+                let firstID = try #require(first.player?.id)
+                let secondID = try #require(second.player?.id)
+                #expect(coordinator.captainID == firstID)
 
-            coordinator.perform(.select)
-            coordinator.perform(.select, source: .controller(secondID), now: ContinuousClock().now)
-            #expect(coordinator.readyPlayerIDs == [secondID])
+                coordinator.perform(.select)
+                coordinator.perform(.select, source: .controller(secondID), now: ContinuousClock().now)
+                #expect(coordinator.readyPlayerIDs == [secondID])
 
-            await first.interruptForTesting()
-            try await waitUntil { coordinator.captainID == secondID }
-            #expect(coordinator.readyPlayerIDs.isEmpty)
-            first.reconnectAfterForeground()
-            try await waitUntil(timeout: .seconds(5)) {
-                guard case .connected = first.state else { return false }
-                return coordinator.statusMessage == "\(first.displayName) reconnected"
+                await first.interruptForTesting()
+                try await waitUntil { coordinator.captainID == secondID }
+                #expect(coordinator.readyPlayerIDs.isEmpty)
+                first.reconnectAfterForeground()
+                try await waitUntil(timeout: .seconds(5)) {
+                    guard case .connected = first.state else { return false }
+                    return coordinator.statusMessage == "\(first.displayName) reconnected"
+                }
+                #expect(coordinator.captainID == secondID)
+
+                // Exercise the new input path before tearing down the returning connection.
+                first.setAxes(axisX: 0.625)
+                try await waitUntil { coordinator.host.inputs.snapshot()[firstID]?.axisX == 0.625 }
+                #expect(coordinator.captainID == secondID)
             }
-            #expect(coordinator.captainID == secondID)
-
-            await first.stop()
-            await second.stop()
-            await third.stop()
-            await fourth.stop()
-            await coordinator.stop()
         }
     }
 
