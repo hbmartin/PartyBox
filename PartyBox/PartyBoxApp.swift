@@ -7,6 +7,7 @@
 
 import SwiftUI
 import PartyNet
+import PartySession
 
 #if os(macOS)
 import AppKit
