@@ -63,12 +63,12 @@ struct IdentityAssignmentTests {
                 #expect(!host.removeLocalBot(controllerID: ids[7]))
                 #expect(host.removeLocalBot(controllerID: ids[2]))
                 #expect(host.admitLocalBot(controllerID: ids[2], displayName: "Again") == PlayerID(2))
+                let commits = try await capacityCommits(updates, captain: admitted)
+                await admitted.stop()
                 await host.stop()
                 #expect(host.players.isEmpty)
                 #expect(ids.allSatisfy { host.admissionID(for: $0) == nil })
                 #expect(host.admitLocalBot(controllerID: ids[0], displayName: "Late") == nil)
-                var commits: [MembershipCommit] = []
-                for await case .membership(let commit) in updates { commits.append(commit) }
                 try #require(commits.count == 11)
                 #expect(commits[7].members.allSatisfy { $0.isLocal && $0.connectionID == nil })
                 let swap = commits[8]
