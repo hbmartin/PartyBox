@@ -31,6 +31,11 @@ import Testing
         )
     }
     for game in games { series.toggle(game) }
+    let selected = series
+    let extra = GameDescriptor(id: "fourth", title: "Fourth", summary: "", minimumPlayers: 2, maximumPlayers: 8)
+    let accepted = series.toggle(extra)
+    #expect(!accepted)
+    #expect(series == selected)
     #expect(start(0) == nil)
     #expect(series.cup == nil)
     welcome(1)

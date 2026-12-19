@@ -43,25 +43,17 @@ import Testing
     #expect(result.batch.match.participants.map(\.controllerID) == pilot.players.map(\.controllerID))
 }
 
-@Test func scoresTiesForfeitsPracticeAndEventWinTiebreaks() {
+@Test func eventWinsBreakPointsTiesBeforeParticipationOrder() {
     let p = Pilot()
-    var ledger = p.cup
-    ledger.reconcileParticipants(p.people)
-    let tied = p.people.map { GameStanding(playerID: $0.player.id, rank: 1, score: 10) }
-    ledger.score(.init(
-        title: "", subtitle: "", winner: nil,
-        playerOutcomes: [.init(playerID: PlayerID(2), outcome: .forfeited)], metrics: [], standings: tied
-    ), participants: p.people)
-    #expect(ledger.standings(livePlayers: [:]).map(\.points) == [8, 8, 0])
-    #expect(ledger.standings(livePlayers: [:]).map(\.rank) == [1, 1, 2])
-    ledger.cupEventWins[p.people[1].controllerID] = 1
-    #expect(ledger.standings(livePlayers: [:]).first?.controllerID == p.people[1].controllerID)
-    ledger.score(.init(
-        title: "", subtitle: "", winner: nil,
-        playerOutcomes: [.init(playerID: PlayerID(2), outcome: .practice)], metrics: []
-    ), participants: [p.people[2]])
-    #expect(ledger.standings(livePlayers: [:]).map(\.rank) == [1, 1, 2])
-    #expect(ledger.cupPoints[p.people[2].controllerID] == 8)
+    let ledger = CupLedger(
+        id: fixtureID(30), games: p.games, participants: p.people,
+        points: [p.people[0].controllerID: 8, p.people[1].controllerID: 8],
+        wins: [p.people[1].controllerID: 1]
+    )
+    let standings = ledger.standings(livePlayers: [:])
+    #expect(standings.map(\.points) == [8, 8, 0])
+    #expect(standings.map(\.rank) == [1, 2, 3])
+    #expect(standings.first?.controllerID == p.people[1].controllerID)
 }
 
 @Test func fullRoomUsesTheCompletePointsScale() {

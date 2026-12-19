@@ -153,6 +153,7 @@ final class HostRecords {
         }
     }
 
+#if DEBUG
     func appendCup(
         _ record: CupRecord,
         shouldPublish: @escaping @MainActor () -> Bool = { true }
@@ -161,6 +162,7 @@ final class HostRecords {
             _ = await saveCup(record, shouldPublish: shouldPublish)
         }.wait()
     }
+#endif
 
     private func saveCup(
         _ record: CupRecord,
