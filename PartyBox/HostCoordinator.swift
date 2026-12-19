@@ -62,8 +62,11 @@ final class HostCoordinator {
         set { flow.menuSelection = newValue }
     }
     var currentScene: SKScene? { gameAdapter.scene }
-    private(set) var reactionBursts: [ReactionBurst] = []
-    private(set) var voteTallies: [String: Int] = [:]
+    private var participation = Participation()
+    var reactionBursts: [ReactionBurst] {
+        participation.bursts.map { ReactionBurst(id: $0.id, emoji: $0.emoji) }
+    }
+    var voteTallies: [String: Int] { participation.tallies }
     var historyRecords: [MatchRecord] { records.historyRecords }
     var cupRecords: [CupRecord] { records.cupRecords }
     var matchHistoryPersistenceError: String? { records.matchHistoryPersistenceError }
@@ -158,10 +161,6 @@ final class HostCoordinator {
     private static let cueLifetime: Duration = .milliseconds(250)
     @ObservationIgnored private var controllerDeliveries: [ControllerID: ControllerDelivery] = [:]
     @ObservationIgnored private let presentationNow: @MainActor () -> ContinuousClock.Instant
-    @ObservationIgnored private var eliminatedControllers: Set<ControllerID> = []
-    @ObservationIgnored private var votes: [PlayerID: String] = [:]
-    @ObservationIgnored private var lastReactionAt: [PlayerID: ContinuousClock.Instant] = [:]
-    @ObservationIgnored private var lastVoteAt: [PlayerID: ContinuousClock.Instant] = [:]
     private var currentMatchSeed: UInt64 { gameAdapter.match?.seed ?? 1 }
     @ObservationIgnored private var pendingModifier: GameModifierDescriptor?
 #if DEBUG
@@ -626,9 +625,7 @@ final class HostCoordinator {
         let player = old.player
         let controllerID = old.controllerID
         results.expire(controllerID, keeping: flow.roster.admissionID(for: controllerID))
-        if votes.removeValue(forKey: player.id) != nil { updateVoteTallies() }
-        lastReactionAt.removeValue(forKey: player.id)
-        lastVoteAt.removeValue(forKey: player.id)
+        participation.expireSeat(player.id)
         flow.forgetInput(from: player.id)
         if player.kind == .bot { _ = botDirector.retire(controllerID, host: host) }
         gameAdapter.forfeit(old)
@@ -640,16 +637,12 @@ final class HostCoordinator {
         case .lobby(let action): handleLobbyAction(action, from: playerID)
         case .menu(let action): applyMenuAction(action, source: .controller(playerID), now: nil)
         case .game(let envelope):
-            guard flow.authorizesGameAction(
-                gameID: envelope.gameID,
-                currentGameID: games.indices.contains(menuSelection) ? games[menuSelection].descriptor.id : nil,
-                schemaVersion: envelope.schemaVersion,
-                participant: currentParticipant(for: playerID),
-                eliminatedControllers: eliminatedControllers
+            guard let match = gameAdapter.match, participation.allowsGame(
+                envelope.gameID, schema: envelope.schemaVersion, match: match, role: role(for: playerID)
             ) else { return }
             currentSession?.handle(action: envelope.action, from: playerID)
         case .spectator(let action):
-            guard isEligibleSpectator(playerID) else { return }
+            guard participation.allowsSpectator(role(for: playerID)) else { return }
             switch action {
             case .reaction(let emoji): addReaction(emoji, from: playerID)
             case .vote(let modifierID):
@@ -709,10 +702,7 @@ final class HostCoordinator {
         botDifficultyChange = nil
         clearReadiness()
         for delivery in controllerDeliveries.values { delivery.cues.removeAll() }
-        eliminatedControllers = []
-        votes = [:]
-        lastVoteAt = [:]
-        voteTallies = [:]
+        participation.beginMatch()
         phase = .playing
         statusMessage = "Match in progress"
         requestLayoutBroadcast()
@@ -741,7 +731,7 @@ final class HostCoordinator {
                 deviceCues.append((playerID, cue))
             case .eliminated(let playerID):
                 if let participant = currentParticipants.first(where: { $0.player.id == playerID }) {
-                    eliminatedControllers.insert(participant.controllerID)
+                    participation.eliminate(participant.controllerID)
                 }
                 needsLayout = true
             case .completed(let outcome):
@@ -891,69 +881,36 @@ final class HostCoordinator {
         return owner.player
     }
 
-    private func currentParticipant(for playerID: PlayerID) -> GameParticipant? {
-        currentParticipants.first { participant in
-            participant.player.id == playerID && livePlayer(for: participant) != nil
-        }
+    private func role(for playerID: PlayerID) -> PlayerRole? {
+        guard phase == .playing, let match = gameAdapter.match else { return nil }
+        return participation.role(of: playerID, in: match, roster: flow.roster, order: turnOrder)
     }
 
     private func resolveVote(in game: any PartyGame) -> GameModifierDescriptor? {
-        guard !votes.isEmpty else { return nil }
-        let counts = Dictionary(grouping: votes.values, by: { $0 }).mapValues(\.count)
-        guard let maximum = counts.values.max() else { return nil }
-        let tied = game.availableModifiers(participantCount: currentParticipants.count)
-            .filter { counts[$0.id] == maximum }
-        guard !tied.isEmpty else { return nil }
-        return tied[Int(currentMatchSeed % UInt64(tied.count))]
-    }
-
-    private func isEligibleSpectator(_ playerID: PlayerID) -> Bool {
-        flow.authorizesSpectatorAction(
-            isConnected: players.contains(where: { $0.id == playerID && $0.isConnected }),
-            participant: currentParticipant(for: playerID),
-            eliminatedControllers: eliminatedControllers
+        participation.resolve(
+            choices: game.availableModifiers(participantCount: currentParticipants.count), seed: currentMatchSeed
         )
     }
 
     private func addReaction(_ emoji: String, from playerID: PlayerID) {
-        guard SpectatorScreenFactory.reactions.contains(emoji) else { return }
-        let now = presentationNow()
-        if let previous = lastReactionAt[playerID], previous.duration(to: now) < .seconds(1) { return }
-        lastReactionAt[playerID] = now
-        let burst = ReactionBurst(emoji: emoji)
-        reactionBursts.append(burst)
-        if reactionBursts.count > 12 { reactionBursts.removeFirst(reactionBursts.count - 12) }
+        guard let burst = participation.react(emoji, from: playerID, id: UUID(), now: presentationNow()) else { return }
         reactionTasks[burst.id] = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(1.8))
-            guard !Task.isCancelled else { return }
-            self?.reactionBursts.removeAll { $0.id == burst.id }
-            self?.reactionTasks.removeValue(forKey: burst.id)
+            do { try await Task.sleep(until: burst.expires, clock: .continuous) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.events.send {
+                self.participation.expire(burst, now: ContinuousClock().now)
+                self.reactionTasks.removeValue(forKey: burst.id)
+            }
         }
-    }
-
-    private func updateVoteTallies() {
-        voteTallies = Dictionary(grouping: votes.values, by: { $0 }).mapValues(\.count)
     }
 
     @discardableResult
     func storeVoteIfChanged(
-        _ modifierID: String,
-        from playerID: PlayerID,
-        now suppliedNow: ContinuousClock.Instant? = nil
+        _ modifierID: String, from playerID: PlayerID, now suppliedNow: ContinuousClock.Instant? = nil
     ) -> Bool {
-        guard games.indices.contains(menuSelection),
-              games[menuSelection].availableModifiers(
-                  participantCount: currentParticipants.count
-              ).contains(where: { $0.id == modifierID }),
-              votes[playerID] != modifierID else { return false }
-        let now = suppliedNow ?? ContinuousClock().now
-        if let previous = lastVoteAt[playerID], previous.duration(to: now) < .milliseconds(250) {
-            return false
-        }
-        lastVoteAt[playerID] = now
-        votes[playerID] = modifierID
-        updateVoteTallies()
-        return true
+        guard games.indices.contains(menuSelection) else { return false }
+        let choices = games[menuSelection].availableModifiers(participantCount: currentParticipants.count)
+        return participation.vote(modifierID, from: playerID, choices: choices, now: suppliedNow ?? ContinuousClock().now)
     }
 
     private func layout(for playerID: PlayerID) -> PartyBoxCore.ControllerLayout {
@@ -1024,29 +981,21 @@ final class HostCoordinator {
         case .playing:
             guard games.indices.contains(menuSelection) else { return lobbyLayout(for: playerID) }
             let game = games[menuSelection]
-            let active = currentParticipants.compactMap { participant in
-                livePlayer(for: participant) == nil ? nil : participant.player.id
-            }
+            let role = role(for: playerID) ?? .waiting(position: 1)
             let screen: ControllerScreen
-            if let participant = currentParticipant(for: playerID),
-               !eliminatedControllers.contains(participant.controllerID) {
+            if role == .active {
                 screen = currentSession?.controllerScreen(for: playerID) ?? SpectatorScreenFactory.make(
                     game: game.descriptor,
                     state: .init(role: .active, choices: [], tallies: [:], selection: nil)
                 )
             } else {
-                let role: PlayerRole = currentParticipant(for: playerID).map {
-                    eliminatedControllers.contains($0.controllerID)
-                } == true
-                    ? .eliminated
-                    : .waiting(position: turnOrder.waitingPosition(of: playerID, active: active) ?? 1)
                 screen = SpectatorScreenFactory.make(
                     game: game.descriptor,
                     state: .init(
                         role: role,
                         choices: game.availableModifiers(participantCount: currentParticipants.count),
                         tallies: voteTallies,
-                        selection: votes[playerID]
+                        selection: participation.votes[playerID]
                     )
                 )
             }
@@ -1313,7 +1262,6 @@ final class HostCoordinator {
         wake.stop()
         reactionTasks.values.forEach { $0.cancel() }
         reactionTasks.removeAll()
-        lastReactionAt.removeAll()
         for delivery in controllerDeliveries.values { delivery.task.cancel() }
         controllerDeliveries.removeAll()
         series = MatchSeries()
@@ -1321,12 +1269,8 @@ final class HostCoordinator {
         statusMessage = "Starting local party…"
         resetCup()
         botsNeedReconciliation = false
-        eliminatedControllers = []
-        votes = [:]
-        lastVoteAt = [:]
-        voteTallies = [:]
+        participation = Participation()
         pendingModifier = nil
-        reactionBursts = []
         botDifficultyChange = nil
         confirmsHistoryClear = false
 #if DEBUG
