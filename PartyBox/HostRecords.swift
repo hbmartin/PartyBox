@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import OSLog
 import PartyBoxCore
+import PartySession
 
 @MainActor
 @Observable
@@ -51,12 +52,12 @@ final class HostRecords {
     @ObservationIgnored private let cupHistoryStore: JSONRecordStore<CupRecord>
     @ObservationIgnored private var matchRecordIDs: Set<UUID> = []
     @ObservationIgnored private var cupRecordIDs: Set<UUID> = []
-    @ObservationIgnored private var historyOperation: (id: UUID, task: Task<Void, Never>)?
+    @ObservationIgnored private let queue = HistoryQueue()
     @ObservationIgnored private let diagnosticsExporter: DiagnosticsExporter
     @ObservationIgnored private let logger = Logger(subsystem: "PartyBox", category: "HostRecords")
 #if DEBUG
     @ObservationIgnored var beforeInstallingHistoryForTesting: (@MainActor () async -> Void)?
-    var historyOperationIDForTesting: UUID? { historyOperation?.id }
+    var historyOperationIDForTesting: UUID? { queue.latestID }
 
     func installCupFixture(_ record: CupRecord) {
         installCup(record)
@@ -83,7 +84,7 @@ final class HostRecords {
     }
 
     func load(shouldInstall: @escaping @MainActor () -> Bool = { true }) async {
-        await updateHistory { [self] in
+        await queue.submit { [self] in
             guard shouldInstall() else { return }
             async let matchLoad = historyStore.all()
             async let cupLoad = cupHistoryStore.all()
@@ -100,7 +101,7 @@ final class HostRecords {
             cupRecordIDs = Set(cups.map(\.id))
             historyRecords = matches.sorted { $0.endedAt > $1.endedAt }
             cupRecords = cups.sorted { $0.endedAt > $1.endedAt }
-        }
+        }.wait()
     }
 
     func containsMatch(id: UUID) -> Bool {
@@ -111,6 +112,7 @@ final class HostRecords {
         cupRecordIDs.contains(id)
     }
 
+    // Compatibility entry point until the host submits a scoped batch directly.
     func appendMatch(
         _ record: MatchRecord,
         completingCup: CupCompletion? = nil,
@@ -118,7 +120,33 @@ final class HostRecords {
         shouldPublish: @escaping @MainActor () -> Bool = { true },
         didPublish: @escaping @MainActor () -> Void = {}
     ) async {
-        await updateHistory { [self] in
+        let batch = FinishBatch(
+            scope: .init(party: UUID(), run: UUID()), match: record, cup: completingCup?.record
+        )
+        let ticket = submit(
+            batch, afterMatch: afterSaving, afterCup: completingCup?.afterSaving,
+            installMatch: shouldPublish, installCup: { completingCup?.isCurrentSession() ?? true }
+        ) { receipt in
+            switch receipt {
+            case .match:
+                if shouldPublish() { didPublish() }
+            case .cup(_, _, let result):
+                if let completingCup, completingCup.isCurrentSession() { completingCup.didSave(result) }
+            }
+        }
+        await ticket.wait()
+    }
+
+    func submit(
+        _ batch: FinishBatch,
+        afterMatch: (@MainActor () async -> Void)? = nil,
+        afterCup: (@MainActor () async -> Void)? = nil,
+        installMatch: @escaping @MainActor () -> Bool = { true },
+        installCup: @escaping @MainActor () -> Bool = { true },
+        receive: @escaping @MainActor (FinishReceipt) -> Void
+    ) -> HistoryQueue.Ticket {
+        queue.submit(id: batch.id.match) { [self] in
+            let record = batch.match
             let result = await historyStore.append(record)
             if result.wasInserted {
                 matchHistoryPersistenceError = result.persistenceErrorDescription.map {
@@ -126,25 +154,23 @@ final class HostRecords {
                 }
             }
             if let description = result.persistenceErrorDescription {
-                // The UI message is lost if the app quits next, so keep a log of the failure too.
                 logger.error("Could not save match \(record.id, privacy: .public): \(description, privacy: .public)")
             }
-            if let afterSaving { await afterSaving() }
-            if shouldPublish() {
-                if result.wasInserted, matchRecordIDs.insert(record.id).inserted {
-                    historyRecords.insert(record, at: 0)
-                }
-                didPublish()
+            if let afterMatch { await afterMatch() }
+            let canonical: MatchRecord
+            if result.wasInserted {
+                canonical = record
+            } else {
+                canonical = await historyStore.all().first { $0.id == record.id } ?? record
             }
-            if let completingCup {
-                // Finish both writes before a queued clear or recovery load can run. A Cup whose
-                // session has ended is still saved, but is shown and replayed only in its own session.
-                await saveCup(
-                    completingCup.record,
-                    afterSaving: completingCup.afterSaving,
-                    shouldPublish: completingCup.isCurrentSession,
-                    didSave: completingCup.didSave
-                )
+            if installMatch(), matchRecordIDs.insert(canonical.id).inserted {
+                historyRecords.insert(canonical, at: 0)
+            }
+            receive(.match(batch.id, canonical, result))
+
+            if let cup = batch.cup {
+                let (saved, outcome) = await saveCup(cup, afterSaving: afterCup, shouldPublish: installCup)
+                receive(.cup(batch.id, saved, outcome))
             }
         }
     }
@@ -153,17 +179,16 @@ final class HostRecords {
         _ record: CupRecord,
         shouldPublish: @escaping @MainActor () -> Bool = { true }
     ) async {
-        await updateHistory { [self] in
-            await saveCup(record, shouldPublish: shouldPublish)
-        }
+        await queue.submit { [self] in
+            _ = await saveCup(record, shouldPublish: shouldPublish)
+        }.wait()
     }
 
     private func saveCup(
         _ record: CupRecord,
         afterSaving: (@MainActor () async -> Void)? = nil,
-        shouldPublish: @MainActor () -> Bool,
-        didSave: @MainActor (JSONRecordAppendResult) -> Void = { _ in }
-    ) async {
+        shouldPublish: @MainActor () -> Bool
+    ) async -> (CupRecord, JSONRecordAppendResult) {
         let result = await cupHistoryStore.append(record)
         if result.wasInserted {
             cupHistoryPersistenceError = result.persistenceErrorDescription.map {
@@ -174,9 +199,14 @@ final class HostRecords {
             logger.error("Could not save Party Cup \(record.id, privacy: .public): \(description, privacy: .public)")
         }
         if let afterSaving { await afterSaving() }
-        guard shouldPublish() else { return }
-        if result.wasInserted { installCup(record) }
-        didSave(result)
+        let canonical: CupRecord
+        if result.wasInserted {
+            canonical = record
+        } else {
+            canonical = await cupHistoryStore.all().first { $0.id == record.id } ?? record
+        }
+        if shouldPublish() { installCup(canonical) }
+        return (canonical, result)
     }
 
     private func installCup(_ record: CupRecord) {
@@ -186,7 +216,7 @@ final class HostRecords {
     }
 
     func clear() async {
-        await updateHistory { [self] in await clearSavedHistory() }
+        await queue.submit { [self] in await clearSavedHistory() }.wait()
     }
 
     private func clearSavedHistory() async {
@@ -212,20 +242,7 @@ final class HostRecords {
 
     func waitForPendingUpdates() async {
         // Joining the queue waits for each operation already accepted by the store.
-        await updateHistory {}
-    }
-
-    private func updateHistory(_ update: @escaping @MainActor () async -> Void) async {
-        // Order each store operation together with its visible update.
-        let previous = historyOperation?.task
-        let id = UUID()
-        let task = Task { @MainActor in
-            await previous?.value
-            await update()
-        }
-        historyOperation = (id, task)
-        await task.value
-        if historyOperation?.id == id { historyOperation = nil }
+        await queue.submit {}.wait()
     }
 
     func export(_ report: DiagnosticsReport) async throws -> DiagnosticsExport {
