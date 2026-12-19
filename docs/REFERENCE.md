@@ -59,6 +59,7 @@ Host (`PartyBox`):
 | Argument | Effect |
 |---|---|
 | `--host-name <name>` | Override the advertised Bonjour name |
+| `--local-bots` | Opt in to in-process bots for captain-controlled lobby fill. `--bot-count` always selects loopback. |
 | `--bot-count <0…8>` | Spawn N loopback bot controllers — lets you drive a full match on one machine with no phones |
 | `--seed <UInt64>` | Deterministic Pong physics |
 | `--disable-animations` | Remove SwiftUI transitions |

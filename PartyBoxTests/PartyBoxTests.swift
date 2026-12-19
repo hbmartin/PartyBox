@@ -287,6 +287,17 @@ struct PartyBoxTests {
         #expect(configuration.failDiagnosticsExport)
     }
 
+    @Test func inProcessBotsRequireOptInAndNeverOverrideLoopbackDiagnostics() {
+        let defaults = HostLaunchConfiguration(arguments: ["PartyBox"])
+        let local = HostLaunchConfiguration(arguments: ["PartyBox", "--local-bots"])
+        let diagnostic = HostLaunchConfiguration(arguments: ["PartyBox", "--local-bots", "--bot-count", "8"])
+        #expect(defaults.botProvider == .loopback)
+        #expect(local.botProvider == .local)
+        #expect(local.botCount == 0)
+        #expect(diagnostic.botProvider == .loopback)
+        #expect(diagnostic.botCount == 8)
+    }
+
     @Test func hostLaunchArgumentsDoNotForceAProductionSeed() {
         let configuration = HostLaunchConfiguration(arguments: [
             "PartyBox", "--fail-diagnostics-export",
@@ -3097,8 +3108,9 @@ struct PartyBoxTests {
             $0.continuousClock = ContinuousClock()
         } operation: {
             let coordinator = HostCoordinator(
-                configuration: .init(arguments: ["PartyBox", "--ui-testing", "--disable-effects", "--seed", "42"]),
-                botProvider: .local
+                configuration: .init(arguments: [
+                    "PartyBox", "--ui-testing", "--disable-effects", "--seed", "42", "--local-bots",
+                ])
             )
             let host = coordinator.host
             let captain = PartyClient(displayName: "Captain")
@@ -3176,7 +3188,10 @@ struct PartyBoxTests {
         try await withDependencies {
             $0.continuousClock = ContinuousClock()
         } operation: {
-            let coordinator = isolatedHostCoordinator()
+            let coordinator = HostCoordinator(
+                configuration: .init(arguments: ["PartyBox", "--ui-testing", "--disable-effects"]),
+                botProvider: .loopback
+            )
             let captain = PartyClient(displayName: "Captain")
             let newcomer = PartyClient(displayName: "New Human")
             try await withHostCleanup(coordinator, clients: [newcomer, captain]) {
