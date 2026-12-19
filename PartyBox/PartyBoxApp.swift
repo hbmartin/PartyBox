@@ -57,6 +57,7 @@ final class ApplicationTerminationGate {
 
     func begin(
         timeout: Duration,
+        sleep: @escaping @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
         shutdown: @escaping @MainActor () async -> Void,
         reply: @escaping @MainActor () -> Void
     ) -> BeginResult {
@@ -68,7 +69,7 @@ final class ApplicationTerminationGate {
         }
         timeoutTask = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(for: timeout)
+                try await sleep(timeout)
             } catch {
                 return
             }
