@@ -34,6 +34,17 @@ public final class PartyHost {
         eventHub.stream(onOverflow: onOverflow)
     }
 
+    /// Subscribe before start. A slow subscriber is closed on the first lost update.
+    public nonisolated func updates(
+        onOverflow: @escaping @Sendable () -> Void = {}
+    ) -> AsyncStream<HostUpdate> {
+        updateHub.stream(onOverflow: onOverflow)
+    }
+
+    @ObservationIgnored private var committedMembers: [HostMember] = []
+    @ObservationIgnored private var membershipRevision: UInt64 = 0
+    private nonisolated let updateHub = EventHub<HostUpdate>()
+
     private struct PlayerSession {
         let admissionID = UUID()
         let controllerID: ControllerID
@@ -189,6 +200,7 @@ public final class PartyHost {
                 port = nil
                 errorMessage = error.localizedDescription
                 eventHub.yield(.failure(error.localizedDescription))
+                updateHub.yield(.failure(error.localizedDescription))
             }
             throw error
         }
@@ -368,6 +380,7 @@ public final class PartyHost {
         let message = "The host transport event stream could not keep up."
         errorMessage = message
         eventHub.yield(.failure(message))
+        updateHub.yield(.failure(message))
         await tearDown()
     }
 
@@ -379,6 +392,7 @@ public final class PartyHost {
         lifecycleGeneration &+= 1
         let transport = prepareToStop()
         eventHub.finish()
+        updateHub.finish()
         await transport?.stop()
     }
 
@@ -406,6 +420,8 @@ public final class PartyHost {
         pendingCapacityDisplacements.removeAll()
         pendingMarkDisplacements.removeAll()
         reservedInitialMarks.removeAll()
+        committedMembers.removeAll()
+        membershipRevision = 0
         players.removeAll()
         inputs.removeAll()
         port = nil
@@ -446,6 +462,7 @@ public final class PartyHost {
         case let .failure(message):
             errorMessage = message
             eventHub.yield(.failure(message))
+            updateHub.yield(.failure(message))
         }
     }
 
@@ -761,6 +778,11 @@ public final class PartyHost {
             )
         case let .application(payload):
             guard payload.count <= PartyNetConstants.maximumApplicationPayloadBytes else { return }
+            updateHub.yield(.command(HostCommand(
+                revision: membershipRevision, playerID: session.playerID,
+                controllerID: controllerID, admissionID: session.admissionID,
+                connectionID: connectionID, payload: payload
+            )))
             eventHub.yield(.application(playerID: session.playerID, payload: payload))
         case let .input(frame):
             guard frame.token == session.sessionToken else { return }
@@ -1079,7 +1101,37 @@ public final class PartyHost {
         )
     }
 
+    private func commitMembership() {
+        // During a welcome, unrelated renames or drops can refresh the roster. Keep
+        // the prior owner visible until this reservation commits or rolls back.
+        var next: [HostMember] = []
+        for session in sessions.values where session.isAdmitted {
+            if session.connectionID != nil, !session.isWelcomedConnection,
+               let previous = committedMembers.first(where: { $0.admissionID == session.admissionID }) {
+                next.append(previous)
+                continue
+            }
+            next.append(HostMember(
+                player: info(for: session, connected: session.isWelcomedConnection),
+                controllerID: session.controllerID, admissionID: session.admissionID,
+                connectionID: session.isWelcomedConnection ? session.connectionID : nil
+            ))
+        }
+        for bot in pendingCapacityDisplacements.values {
+            if let previous = committedMembers.first(where: { $0.admissionID == bot.admissionID }) {
+                next.append(previous)
+            }
+        }
+        next.sort { $0.player.id < $1.player.id }
+        guard next != committedMembers else { return }
+        membershipRevision &+= 1
+        let commit = MembershipCommit(revision: membershipRevision, previous: committedMembers, members: next)
+        committedMembers = next
+        updateHub.yield(.membership(commit))
+    }
+
     private func refreshPlayers() {
+        commitMembership()
         let refreshedPlayers = sessions.values
             .filter(\.isAdmitted)
             .map {
