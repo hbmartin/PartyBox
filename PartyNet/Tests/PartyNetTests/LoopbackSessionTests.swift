@@ -1326,6 +1326,54 @@ extension NetworkIntegrationTests {
       }
     }
 
+    @Test func stalledDatagramDoesNotPreventTCPFallback() async throws {
+      let clock = ManualTestClock()
+      let gate = NthCallGate(blockedCall: 1)
+      let datagrams = WriteProbe()
+      let fallback = WriteProbe()
+      let interval = Duration.milliseconds(16)
+      try await withWelcomedTransport(
+        displayName: "Blocked Datagram", clock: clock, inputSendInterval: interval,
+        datagramSender: { _, _ in
+          await datagrams.markStarted()
+          await gate.pauseIfNeeded()
+          try Task.checkCancellation()
+        },
+        controlSender: { connection, message in
+          if case .input(let frame) = message {
+            let count = await fallback.markStartedAndReturnCount()
+            #expect(frame.axisX == (count == 1 ? 0.75 : -0.5))
+            #expect(frame.sequence == UInt32(count))
+          }
+          try await connection.send(message)
+        }
+      ) { transport, connectionID in
+        let start = clock.now
+        let first = start.advanced(by: interval)
+        try await clock.waitForSleep(until: first)
+        clock.advance(to: first)
+        try await waitUntilAsync { await gate.isBlocking }
+        await transport.setInput(
+          axisX: 0.75, axisY: 0, buttons: [], orientation: .identity, flags: [], connectionID: connectionID
+        )
+        #expect(await fallback.count == 0)
+        try await clock.waitForSleep(until: first.advanced(by: interval))
+        clock.advance(to: start.advanced(by: PartyNetConstants.udpReadyTimeout))
+        try await waitUntilAsync { await fallback.count == 1 }
+
+        await transport.setInput(
+          axisX: -0.5, axisY: 0, buttons: [], orientation: .identity, flags: [], connectionID: connectionID
+        )
+        try await clock.waitForSleep(until: clock.now.advanced(by: interval))
+        clock.advance(to: clock.now.advanced(by: PartyNetConstants.inputRefreshInterval))
+        try await waitUntilAsync { await fallback.count == 2 }
+        #expect(await datagrams.count == 1)
+        #expect(await gate.isBlocking)
+        await transport.disconnect(connectionID: connectionID, sendLeave: false)
+        try await waitUntilAsync { !(await gate.isBlocking) }
+      }
+    }
+
     @Test func nonterminalTCPInputWriteErrorDoesNotStopTheInputLoop() async throws {
       let clock = ManualTestClock()
       let failedInput = WriteProbe()
@@ -1403,6 +1451,9 @@ extension NetworkIntegrationTests {
       displayName: String,
       clock: ManualTestClock,
       inputSendInterval: Duration = .milliseconds(16),
+      datagramSender: @escaping ClientDatagramSender = { connection, bytes in
+        try await connection.send(bytes)
+      },
       controlSender: @escaping ClientControlSender,
       operation: (ClientTransport, UUID) async throws -> Void
     ) async throws {
@@ -1423,7 +1474,9 @@ extension NetworkIntegrationTests {
       let transport = withDependencies {
         $0.continuousClock = clock
       } operation: {
-        ClientTransport(inputSendInterval: inputSendInterval, controlSender: controlSender)
+        ClientTransport(
+          inputSendInterval: inputSendInterval, datagramSender: datagramSender, controlSender: controlSender
+        )
       }
       try await withAsyncCleanup {
         let attemptID = UUID()
