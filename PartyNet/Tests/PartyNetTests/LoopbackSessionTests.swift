@@ -747,7 +747,7 @@ extension NetworkIntegrationTests {
         Issue.record("A separate stalled welcome blocked the healthy controller handshake")
         return
       }
-      #expect(host.players.contains { $0.displayName == "Active Welcome" })
+      try await waitUntil { host.players.contains { $0.displayName == "Active Welcome" } }
       await stalledClient.stop()
       await activeClient.stop()
       await host.stop()
