@@ -122,7 +122,7 @@ extension NetworkIntegrationTests {
     }
 
     @Test func reconnectDuringRenameIntervalClearsPendingAndAppliesNextRenameImmediately() async throws {
-      let clock = TestClock()
+      let clock = ManualTestClock()
       try await withDependencies {
         $0.continuousClock = clock
       } operation: {
@@ -134,6 +134,8 @@ extension NetworkIntegrationTests {
 
         await client.rename(to: "Before Interruption")
         try await waitUntil { host.players.first?.displayName == "Before Interruption" }
+        let deadline = clock.now.advanced(by: PartyNetConstants.renameProcessingInterval)
+        try await clock.waitForSleep(until: deadline)
         await client.rename(to: "Stale Pending Rename")
         let pingCount = client.rttSampleCount
         client.reconnectAfterForeground()
@@ -152,7 +154,8 @@ extension NetworkIntegrationTests {
         try await waitUntil {
           host.players.first?.displayName == "Reconnected Rename"
         }
-        await clock.advance(by: PartyNetConstants.renameProcessingInterval)
+        try await clock.waitForSleep(until: deadline)
+        clock.advance(to: deadline)
         await settle()
         #expect(host.players.first?.displayName == "Reconnected Rename")
 
@@ -162,7 +165,7 @@ extension NetworkIntegrationTests {
     }
 
     @Test func replacementDuringRenameIntervalClearsPendingAndAppliesNextRenameImmediately() async throws {
-      let clock = TestClock()
+      let clock = ManualTestClock()
       try await withDependencies {
         $0.continuousClock = clock
       } operation: {
@@ -177,6 +180,8 @@ extension NetworkIntegrationTests {
 
         await first.rename(to: "Before Replacement")
         try await waitUntil { host.players.first?.displayName == "Before Replacement" }
+        let deadline = clock.now.advanced(by: PartyNetConstants.renameProcessingInterval)
+        try await clock.waitForSleep(until: deadline)
         await first.rename(to: "Stale Pending Rename")
         let pingCount = first.rttSampleCount
         first.reconnectAfterForeground()
@@ -189,7 +194,8 @@ extension NetworkIntegrationTests {
         try await waitUntil {
           host.players.first?.displayName == "Replacement Rename"
         }
-        await clock.advance(by: PartyNetConstants.renameProcessingInterval)
+        try await clock.waitForSleep(until: deadline)
+        clock.advance(to: deadline)
         await settle()
         #expect(host.players.first?.displayName == "Replacement Rename")
 

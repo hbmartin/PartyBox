@@ -993,9 +993,11 @@ extension NetworkIntegrationTests {
 
     @Test func stalledInputAcknowledgmentDoesNotBlockFollowingDatagrams() async throws {
       let acknowledgmentWrite = WriteProbe()
+      let writeClock = ManualTestClock()
       let inputs = InputStore()
       let transport = HostTransport(
         inputs: inputs,
+        controlWriteClock: AnyClock(writeClock),
         controlSender: { connection, message in
           if case .inputAck = message {
             if await acknowledgmentWrite.markStartedAndReturnCount() == 1 {
@@ -1006,6 +1008,19 @@ extension NetworkIntegrationTests {
           try await connection.send(message)
         }
       )
+      try await withAsyncCleanup {
+        try await checkCoalescedAcknowledgment(transport, inputs, acknowledgmentWrite, writeClock)
+      } cleanup: {
+        await transport.stop()
+      }
+    }
+
+    private func checkCoalescedAcknowledgment(
+      _ transport: HostTransport,
+      _ inputs: InputStore,
+      _ acknowledgmentWrite: WriteProbe,
+      _ writeClock: ManualTestClock
+    ) async throws {
       let stream = transport.eventStream(onOverflow: {})
       let tcpPort = try await transport.start(
         hostName: "Acknowledgment Test Host",
@@ -1025,7 +1040,6 @@ extension NetworkIntegrationTests {
       var eventIterator = stream.makeAsyncIterator()
       guard case .hello(let connectionID, _) = await eventIterator.next() else {
         Issue.record("Expected the transport to receive the controller hello")
-        await transport.stop()
         return
       }
       let udpPortValue = try #require(await transport.udpPort)
@@ -1073,6 +1087,11 @@ extension NetworkIntegrationTests {
       try await waitUntilAsync {
         inputs.snapshot()[PlayerID(0)]?.axisX == 0.8
       }
+      // Expire only the stalled write, after proving the next UDP frame was applied.
+      let deadline = writeClock.now.advanced(by: PartyNetConstants.inputAcknowledgmentTimeout)
+      try await writeClock.waitForSleep(until: deadline)
+      #expect(await acknowledgmentWrite.count == 1)
+      writeClock.advance(to: deadline)
       let acknowledgment = try await withTimeout(
         .seconds(1),
         operationName: "waiting for a coalesced input acknowledgment"
@@ -1080,7 +1099,7 @@ extension NetworkIntegrationTests {
         try await controlConnection.receive().content
       }
       #expect(acknowledgment == .inputAck(sequence: 1))
-      await transport.stop()
+      #expect(await acknowledgmentWrite.count == 2)
     }
 
     @Test func terminalHostWriteErrorImmediatelyRetiresTheConnection() async throws {
