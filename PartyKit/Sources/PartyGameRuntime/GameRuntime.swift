@@ -7,6 +7,7 @@ public typealias GameParticipant = PartyBoxCore.GameParticipant
 public struct GameSessionContext: Sendable {
     public let participants: [GameParticipant]
     public let inputs: InputStore
+    public let localInputs: LocalBotInputs?
     public let seed: UInt64
     public let modifierID: String?
 
@@ -14,10 +15,12 @@ public struct GameSessionContext: Sendable {
         participants: [GameParticipant],
         inputs: InputStore,
         seed: UInt64,
-        modifierID: String?
+        modifierID: String?,
+        localInputs: LocalBotInputs? = nil
     ) {
         self.participants = participants
         self.inputs = inputs
+        self.localInputs = localInputs
         self.seed = seed
         self.modifierID = modifierID
     }
@@ -63,6 +66,32 @@ public struct GameBotInput: Equatable, Sendable {
         self.axisY = axisY.isFinite ? min(max(axisY, -1), 1) : 0
         self.buttons = buttons
     }
+}
+
+/// One match owns this buffer. A replacement in the same slot cannot drive
+/// the departing paddle, even if a network frame arrives before the forfeit.
+@MainActor
+public final class LocalBotInputs {
+    private let owners: [PlayerID: ControllerID]
+    public private(set) var values: [PlayerID: GameBotInput]
+
+    public init(participants: [GameParticipant]) {
+        owners = Dictionary(uniqueKeysWithValues: participants.filter { $0.player.kind == .bot }.map {
+            ($0.player.id, $0.controllerID)
+        })
+        values = owners.mapValues { _ in GameBotInput(axisX: 0) }
+    }
+
+    public func owns(_ seat: PlayerID) -> Bool { owners[seat] != nil }
+
+    public func write(_ value: GameBotInput, for seat: PlayerID, owner: ControllerID) {
+        guard owners[seat] == owner, values[seat] != nil else { return }
+        values[seat] = value
+    }
+
+    public func retire(_ seat: PlayerID) { values[seat] = nil }
+
+    public func stop() { values.removeAll() }
 }
 
 @MainActor

@@ -61,14 +61,19 @@ enum ArcadeHarness {
         seed: UInt64 = 42,
         difficulty: GameBotDifficulty = .normal,
         maximumSeconds: Double = 180,
-        idle: Set<PlayerID> = []
+        idle: Set<PlayerID> = [],
+        roster: [GameParticipant]? = nil,
+        useLocalInputs: Bool = false
     ) -> PlayOut {
         let inputs = InputStore()
+        let seats = roster ?? participants(players)
+        let local = useLocalInputs ? LocalBotInputs(participants: seats) : nil
         let context = GameSessionContext(
-            participants: participants(players),
+            participants: seats,
             inputs: inputs,
             seed: seed,
-            modifierID: nil
+            modifierID: nil,
+            localInputs: local
         )
         var result = PlayOut()
         let session = game.makeSession(context: context, onEvents: { result.events.append(contentsOf: $0) })
@@ -83,6 +88,10 @@ enum ArcadeHarness {
                     ? GameBotInput(axisX: 0)
                     : session.botInput(for: playerID, difficulty: difficulty, deltaTime: .milliseconds(16))
                 guard let bot else { continue }
+                if let local {
+                    local.write(bot, for: playerID, owner: participant.controllerID)
+                    continue
+                }
                 inputs.update(
                     InputFrame(
                         token: 1,

@@ -47,7 +47,7 @@ public struct MatchSeries: Equatable, Sendable {
     ) -> [GameParticipant] {
         roster.members.compactMap { member in
             let player = member.player
-            guard player.isConnected, member.connectionID != nil,
+            guard player.isConnected, member.connectionID != nil || (member.isLocal && player.kind == .bot),
                   player.kind == .human || readyBots[member.controllerID] == player.id else { return nil }
             return GameParticipant(player: player, controllerID: member.controllerID)
         }

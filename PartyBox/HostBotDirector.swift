@@ -8,6 +8,18 @@ import PartySession
 @MainActor
 @Observable
 final class HostBotDirector {
+    enum Provider { case loopback, local }
+    let provider: Provider
+    @ObservationIgnored private(set) var localSeats: [ControllerID: PlayerID] = [:]
+
+    init(provider: Provider = .loopback) {
+        self.provider = provider
+    }
+
+    var readySeats: [ControllerID: PlayerID] {
+        provider == .local ? localSeats : bots.compactMapValues { $0.player?.id }
+    }
+
     enum ReconciliationResult {
         case completed
         case joinFailed
@@ -41,6 +53,25 @@ final class HostBotDirector {
         canChangeRoster: @MainActor () -> Bool,
         isMatchParticipant: @MainActor (ControllerID) -> Bool
     ) async -> ReconciliationResult {
+        if provider == .local {
+            guard isCurrentLifecycle(), canChangeRoster() else { return .cancelled }
+            // Admission and retirement are synchronous main-actor operations.
+            while localSeats.count > desired, let last = localSeats.max(by: { $0.value < $1.value }) {
+                retire(last.key, host: host)
+            }
+            while localSeats.count < desired {
+                let id = ControllerID()
+                let number = nextBotNumber
+                let mark = PlayerMark.allCases[(number - 1) % PlayerMark.allCases.count]
+                guard let seat = host.admitLocalBot(
+                    controllerID: id, displayName: "Bot \(number)", preferredMark: mark
+                ) else { return .joinFailed }
+                nextBotNumber += 1
+                localSeats[id] = seat
+            }
+            return .completed
+        }
+
         while isCurrentLifecycle(), canChangeRoster(),
               let entry = bots.first(where: { Self.isTerminalUnready($0.value) }) {
             if let retirement = retire(entry.key, host: host) { await retirement.value }
@@ -107,6 +138,13 @@ final class HostBotDirector {
 
     @discardableResult
     func retire(_ controllerID: ControllerID, host: PartyHost) -> Task<Void, Never>? {
+        if localSeats.removeValue(forKey: controllerID) != nil {
+            host.removeLocalBot(controllerID: controllerID)
+#if DEBUG
+            decisionCounts[controllerID] = nil
+#endif
+            return nil
+        }
         guard let bot = bots.removeValue(forKey: controllerID) else { return nil }
         host.unregisterLocalBot(controllerID: controllerID)
         return Task { @MainActor in
@@ -118,8 +156,23 @@ final class HostBotDirector {
         session: any PartyGameSession,
         participants: [GameParticipant],
         difficulty: GameBotDifficulty,
-        deltaTime: TimeInterval
+        deltaTime: TimeInterval,
+        localInputs: LocalBotInputs? = nil
     ) {
+        if let localInputs {
+            for participant in participants {
+                let seat = participant.player.id
+                let id = participant.controllerID
+                guard localSeats[id] == seat, let input = session.botInput(
+                    for: seat, difficulty: difficulty, deltaTime: .seconds(deltaTime)
+                ) else { continue }
+#if DEBUG
+                decisionCounts[id, default: 0] &+= 1
+#endif
+                localInputs.write(input, for: seat, owner: id)
+            }
+            return
+        }
         for bot in bots.values {
             guard let player = bot.player,
                   player.kind == .bot,
@@ -157,6 +210,7 @@ final class HostBotDirector {
     func takeBotsForShutdown() -> [PartyClient] {
         let clients = Array(bots.values)
         bots.removeAll()
+        localSeats.removeAll()
 #if DEBUG
         decisionCounts.removeAll()
 #endif

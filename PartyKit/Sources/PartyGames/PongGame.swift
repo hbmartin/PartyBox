@@ -100,6 +100,7 @@ final class PongGameSession: PartyGameSession {
             bench: bench,
             players: context.participants.map(\.player),
             inputs: context.inputs,
+            localInputs: context.localInputs,
             seed: context.seed,
             rules: rules
         ) { [weak self] events in

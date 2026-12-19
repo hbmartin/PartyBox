@@ -109,7 +109,7 @@ final class HostCoordinator: DeliveryEndpoint {
     @ObservationIgnored private var sounds: ArcadeSoundPlayer?
     private let records: HostRecords
     private var series = MatchSeries()
-    private let botDirector = HostBotDirector()
+    private let botDirector: HostBotDirector
     private var flow = PartyNavigation()
     @ObservationIgnored private let logger = Logger(subsystem: "PartyBox", category: "HostCoordinator")
     private let gameAdapter = HostGameAdapter()
@@ -188,7 +188,7 @@ final class HostCoordinator: DeliveryEndpoint {
         }
     }
     var connectedCount: Int { players.filter(\.isConnected).count }
-    private var readyBots: [ControllerID: PlayerID] { bots.compactMapValues { $0.player?.id } }
+    private var readyBots: [ControllerID: PlayerID] { botDirector.readySeats }
     var connectedHumanCount: Int {
         players.filter { $0.isConnected && $0.kind == .human }.count
     }
@@ -208,10 +208,12 @@ final class HostCoordinator: DeliveryEndpoint {
         historyFileURL: URL? = nil,
         host suppliedHost: PartyHost? = nil,
         diagnosticsExporter: DiagnosticsExporter? = nil,
+        botProvider: HostBotDirector.Provider = .loopback,
         presentationNow: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock().now }
     ) {
         let configuration = suppliedConfiguration ?? .current
         self.configuration = configuration
+        botDirector = HostBotDirector(provider: botProvider)
         host = suppliedHost ?? PartyHost()
         self.presentationNow = presentationNow
         records = HostRecords(
@@ -382,7 +384,7 @@ final class HostCoordinator: DeliveryEndpoint {
         guard phase == .playing, let currentSession else { return }
         botDirector.drive(
             session: currentSession, participants: currentParticipants,
-            difficulty: currentBotDifficulty, deltaTime: deltaTime
+            difficulty: currentBotDifficulty, deltaTime: deltaTime, localInputs: gameAdapter.localInputs
         )
     }
 
@@ -666,7 +668,8 @@ final class HostCoordinator: DeliveryEndpoint {
             candidate: candidate, modifiers: { catalog[$0].availableModifiers(participantCount: $1) },
             results: &proposedResults
         ), let gameIndex = catalog.firstIndex(where: { $0.descriptor.id == match.gameID }) else { return }
-        guard gameAdapter.attach(catalog[gameIndex], match: match, inputs: host.inputs, sink: {
+        guard gameAdapter.attach(catalog[gameIndex], match: match, inputs: host.inputs,
+                                 useLocalBots: botDirector.provider == .local, sink: {
             [weak self] id, batch in self?.handleGame(batch, id: id)
         }) else { return }
         series = proposedSeries
