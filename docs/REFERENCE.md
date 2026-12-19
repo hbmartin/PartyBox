@@ -25,12 +25,24 @@ the controller. It must match `NSBonjourServices` in both apps' Info.plist files
 Active paddle seats: **4** (arena edges, in order: bottom, top, left, right).
 Lives per player: **3**. Normal input rate: **~60 Hz** (16 ms).
 
+### Session ownership
+
+PartyNet commits a welcome before the host can use the seat. One `PartyHost.updates()` subscription carries roster revisions and commands to `HostCoordinator`. Each command identifies the admission and welcomed connection that sent it. An admission survives grace. A new occupant of the same player number receives a new admission.
+
+`PartySession` owns captaincy, navigation, readiness, match and Cup progression, spectator rules, wake deadlines, replay eligibility and projected screens. The host supplies identity, elapsed time, wall dates and seeds. It runs scenes, transports, effects and archive work. Roster and layout remain separate v5 messages. The [coverage map](session-coverage.md) links each decision to its implementation and tests.
+
+**Lobby bots** use loopback in Release and by default in Debug. To compare in-process fill, launch Debug with `--local-bots` and change the fill target from the captain's phone. A local seat has a controller identity and admission, with no network connection or delivery worker. Every new match starts with neutral input. Both providers share capacity, marks, human priority and difficulty changes. See [transport evidence](transport-baseline.md) before changing the default.
+
 ### Match and Party Cup results
 
 A controller can receive a match result live or on reconnect under the same admission that started
 the match. Reconnecting within the host's grace period keeps that admission. Leaving the party or
 letting the grace period expire ends it. After rejoining, the controller can receive results for
 matches it participates in from the start.
+
+At the first accepted completion the host detaches the scene and displays the frozen result in the finishing phase. It submits one match write and, for the last event, one Cup write in that order. The final Cup screen waits for the Cup receipt. A duplicate completion cannot score twice. A write failure can leave a result available in memory with a warning for that archive. A queued clear follows both accepted writes.
+
+The host retains up to eight match references per admission. PartyPad stores personal results independently of the host. Clearing personal history remembers those IDs across relaunch so replay cannot restore them. Previously unseen results remain eligible.
 
 Party Cup points and the final Cup result follow the controller listed in the Cup standings. The
 controller can leave and rejoin between events and keep the points it already earned. On a new

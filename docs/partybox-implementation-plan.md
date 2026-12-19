@@ -4,6 +4,8 @@
 
 **Planning baseline** — [PR 01 characterization and measurements](session-baseline.md) · [source at acc491d](https://github.com/hbmartin/PartyBox/tree/acc491d) · [player-facing contracts](https://github.com/hbmartin/PartyBox/blob/acc491d/docs/REFERENCE.md). PR numbers below are planning IDs. Each card describes one independently reviewable change, including tests.
 
+**Review status** — The [coverage map](session-coverage.md) links the draft stack, ownership changes, measured checks and outstanding gates. PR 22 took the deferral path. Local bots are opt-in for Debug builds. Checkboxes below preserve the original acceptance criteria.
+
 ## Delivery sequence
 
 | Milestone | PRs | What becomes possible | Decision before continuing |

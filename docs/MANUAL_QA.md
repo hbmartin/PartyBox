@@ -243,6 +243,19 @@ motion in PartyPad settings.
   exported JSON and confirm it contains useful state/counters but no player names, controller IDs, IP
   addresses, or input payloads.
 
+- [ ] **CUP-09 — Interrupted final save.** Run the held-save tests in the [coverage map](session-coverage.md).
+  During the final event, check that controls stop and the visible result remains stable. Verify three
+  distinct matches, one Cup linking them in order and one score per event. Compare same-party recovery
+  with explicit stop and restart. Only same-party recovery permits replay of that Cup.
+- [ ] **CUP-10 — Personal clear.** Clear both histories on one phone, relaunch and reconnect. The
+  cleared results stay hidden on that phone. A previously unseen result appears once. Check a second
+  phone and TV history independently.
+- [ ] **CUP-11 — Install and upgrade.** Use disposable devices or a dedicated QA account. Launch a
+  clean build, join and confirm empty history. On a previous build, complete a three-event Cup and record
+  the event order, standings, personal trophies, calibration and controller mark. Install the new build
+  over it without deleting app data. Reopen both histories, play a fourth match and relaunch. Check that
+  old records and the new match coexist and that the identity and calibration survived.
+
 ### Controller input, motion, haptics, and presentation
 
 - [ ] **CTRL-01 — Portrait layout:** Check default and maximum accessibility text on a compact phone.
@@ -292,6 +305,15 @@ motion in PartyPad settings.
 - [ ] **LIFE-10 — Repeated cycles:** Repeat short disconnect/reconnect ten times. No duplicate roster
   entries, leaked seats, increasing latency, or eventual crash occurs.
 
+- [ ] **SESSION-01 — Rapid replacement.** Join two phones nearly simultaneously. Confirm one captain on
+  first display. Drop the captain and reconnect during grace. Check that the promoted captain keeps
+  authority. Replace a controller while its layout is queued. The new occupant receives only its own
+  controls and eligible results.
+- [ ] **SESSION-02 — Display deadline.** Keep an active match visible past five minutes. Finish and
+  measure the 300-second grace from results. An accepted action while active renews unexpired grace.
+  Check hiding, resuming and an expired deadline. A stale timer from the previous game must leave a new
+  match awake. Record the device's system sleep settings and actual sleep behavior.
+
 ### Capacity, concurrency, and endurance
 
 - [ ] **LOAD-01 — Four controllers:** Keep four phones connected for 15 minutes while playing multiple
@@ -308,6 +330,16 @@ motion in PartyPad settings.
   crash, hang, memory warning, audio loss, frame-rate drop, or latency trend.
 - [ ] **LOAD-07 — Overnight idle:** Leave the lobby running overnight where practical. In the morning,
   discovery and a fresh join still work without relaunching the host.
+
+- [ ] **LOAD-08 — Provider comparison.** On both a Mac and physical Apple TV run Debug with
+  `--seed 42`, then repeat with `--seed 42 --local-bots`. Join one captain, fill seven bots, play Pong
+  through a bench change and finish. Start a Cup, join a second human between events and check that
+  exactly one bot loses its seat. Verify the captain and unique marks, finish the Cup, trim to zero and
+  restart. Record the active and benched seats, changes in difficulty and any stalled controls.
+- [ ] **LOAD-09 — Independent transport check.** Launch with `--bot-count 8` for eight real loopback
+  clients. Repeat the [short comparison](transport-baseline.md) and run `scripts/verify.sh soak` on a
+  development Mac. Record the first failing stage and any crash report even after a successful retry.
+  A successful in-process match supplies no evidence about UDP or TCP fallback.
 
 ### Network degradation
 
