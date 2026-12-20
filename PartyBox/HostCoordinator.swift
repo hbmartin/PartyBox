@@ -61,7 +61,7 @@ final class HostCoordinator {
         get { flow.menuSelection }
         set { flow.menuSelection = newValue }
     }
-    private(set) var currentScene: SKScene?
+    var currentScene: SKScene? { gameAdapter.scene }
     private(set) var reactionBursts: [ReactionBurst] = []
     private(set) var voteTallies: [String: Int] = [:]
     var historyRecords: [MatchRecord] { records.historyRecords }
@@ -109,7 +109,8 @@ final class HostCoordinator {
     private let botDirector = HostBotDirector()
     private var flow = PartyNavigation()
     @ObservationIgnored private let logger = Logger(subsystem: "PartyBox", category: "HostCoordinator")
-    @ObservationIgnored private var currentSession: (any PartyGameSession)?
+    private let gameAdapter = HostGameAdapter()
+    private var currentSession: (any PartyGameSession)? { gameAdapter.session }
     private var bots: [ControllerID: PartyClient] { botDirector.bots }
     @ObservationIgnored private var hostEventsTask: Task<Void, Never>?
     @ObservationIgnored private var botInputTask: Task<Void, Never>?
@@ -125,8 +126,12 @@ final class HostCoordinator {
     private var isStarted: Bool { lifetime.running }
     private var lifecycleGeneration: UUID { lifetime.scope.run }
     @ObservationIgnored private var results = ResultSession()
-    @ObservationIgnored private var currentParticipants: [GameParticipant] = []
-    @ObservationIgnored private var currentMatchID: UUID?
+    private var currentParticipants: [GameParticipant] {
+        if let match = gameAdapter.match { return match.participants }
+        if case .finishing(let pending) = results.progress { return pending.participants }
+        return []
+    }
+    private var currentMatchID: UUID? { gameAdapter.match?.id.match }
     private final class ControllerDelivery {
         let id: UUID
         let playerID: PlayerID
@@ -157,7 +162,7 @@ final class HostCoordinator {
     @ObservationIgnored private var votes: [PlayerID: String] = [:]
     @ObservationIgnored private var lastReactionAt: [PlayerID: ContinuousClock.Instant] = [:]
     @ObservationIgnored private var lastVoteAt: [PlayerID: ContinuousClock.Instant] = [:]
-    @ObservationIgnored private var currentMatchSeed: UInt64 = 1
+    private var currentMatchSeed: UInt64 { gameAdapter.match?.seed ?? 1 }
     @ObservationIgnored private var pendingModifier: GameModifierDescriptor?
 #if DEBUG
     @ObservationIgnored private(set) var layoutBroadcastRequestCountForTesting = 0
@@ -626,9 +631,7 @@ final class HostCoordinator {
         lastVoteAt.removeValue(forKey: player.id)
         flow.forgetInput(from: player.id)
         if player.kind == .bot { _ = botDirector.retire(controllerID, host: host) }
-        if case .playing(let match) = results.progress, match.admissions[controllerID] == old.admissionID {
-            currentSession?.forfeit(player.id)
-        }
+        gameAdapter.forfeit(old)
         statusMessage = players.isEmpty ? "Ready for controllers" : "\(player.displayName) left the party"
     }
 
@@ -687,44 +690,38 @@ final class HostCoordinator {
         let roster = flow.roster
         let available = readyBots
         let candidate = pendingModifier
-        guard !phase.holdsMatch, let match = series.start(
+        var proposedSeries = series
+        var proposedResults = results
+        guard !phase.holdsMatch, let match = proposedSeries.start(
             request, id: FinishID(scope: lifetime.scope, match: matchID), at: Date(),
             seed: configuration.seed ?? UInt64.random(in: 1...UInt64.max),
             games: catalog.map(\.descriptor), roster: roster, readyBots: available,
             candidate: candidate, modifiers: { catalog[$0].availableModifiers(participantCount: $1) },
-            results: &results
+            results: &proposedResults
         ), let gameIndex = catalog.firstIndex(where: { $0.descriptor.id == match.gameID }) else { return }
-        let game = catalog[gameIndex]
+        guard gameAdapter.attach(catalog[gameIndex], match: match, inputs: host.inputs, sink: {
+            [weak self] id, batch in self?.handleGame(batch, id: id)
+        }) else { return }
+        series = proposedSeries
+        results = proposedResults
         menuSelection = gameIndex
         pendingModifier = nil
         botDifficultyChange = nil
         clearReadiness()
-        currentParticipants = match.participants
-        currentMatchID = matchID
         for delivery in controllerDeliveries.values { delivery.cues.removeAll() }
         eliminatedControllers = []
         votes = [:]
         lastVoteAt = [:]
         voteTallies = [:]
-        currentMatchSeed = match.seed
-        host.inputs.neutralize()
-        let context = GameSessionContext(
-            participants: match.participants, inputs: host.inputs, seed: match.seed, modifierID: match.modifierID
-        )
-        currentSession = game.makeSession(context: context) { [weak self] events in
-            self?.handleGame(events, matchID: matchID)
-        }
-        currentScene = currentSession?.scene
         phase = .playing
         statusMessage = "Match in progress"
         requestLayoutBroadcast()
+        gameAdapter.activate(match.id)
     }
 
-    private func handleGame(_ batch: [GameEvent], matchID: UUID) {
-        guard !batch.isEmpty else { return }
-        let generation = lifecycleGeneration
+    private func handleGame(_ batch: [GameEvent], id: FinishID) {
         events.send { [self] in
-            processGameEvents(batch, matchID: matchID, lifecycleGeneration: generation)
+            processGameEvents(batch, matchID: id.match, lifecycleGeneration: id.scope.run)
         }
     }
 
@@ -791,9 +788,7 @@ final class HostCoordinator {
 
         pendingModifier = pending.ledger == nil ? resolveVote(in: games[menuSelection]) : nil
         phase = .finishing(outcome)
-        currentSession = nil
-        currentScene = nil
-        currentMatchID = nil
+        gameAdapter.detach()
         requestLayoutBroadcast()
 #if DEBUG
         let matchCheckpoint = finishMatchCheckpointForTesting
@@ -1322,11 +1317,8 @@ final class HostCoordinator {
         for delivery in controllerDeliveries.values { delivery.task.cancel() }
         controllerDeliveries.removeAll()
         series = MatchSeries()
-        currentSession = nil
-        currentScene = nil
-        currentMatchID = nil
+        gameAdapter.detach()
         statusMessage = "Starting local party…"
-        currentParticipants = []
         resetCup()
         botsNeedReconciliation = false
         eliminatedControllers = []
@@ -1372,8 +1364,8 @@ final class HostCoordinator {
     }
 
     func handleGameEventsForTesting(_ events: [GameEvent]) {
-        guard let currentMatchID else { return }
-        handleGame(events, matchID: currentMatchID)
+        guard let id = gameAdapter.match?.id else { return }
+        handleGame(events, id: id)
     }
 
     private struct SimulatedStartFailure: LocalizedError {
@@ -1546,28 +1538,21 @@ final class HostCoordinator {
                 return
             }
             menuSelection = gameIndex
-            currentParticipants = fixtureParticipants
-            currentMatchID = UUID()
-            let context = GameSessionContext(
-                participants: currentParticipants, inputs: host.inputs,
-                seed: configuration.seed ?? 42, modifierID: nil
-            )
-            currentSession = games[gameIndex].makeSession(context: context, onEvents: { _ in })
-            currentScene = currentSession?.scene
-            phase = .playing
             if scenario == "cup-final-match" {
                 let games = ["pong", "sky-hop", "turbo-loop"]
                 let ledger = CupLedger.starting(id: UUID(), games: games, participants: fixtureParticipants)
                 series.installFixture(games: games, ledger: ledger, event: 2)
             }
-            if let id = currentMatchID {
-                results.start(MatchStart(
-                    id: FinishID(scope: lifetime.scope, match: id), gameID: gameID,
-                    title: games[gameIndex].descriptor.title, startedAt: Date(), modifier: nil,
-                    participants: fixtureParticipants, admissions: admissions(for: fixtureParticipants),
-                    cup: series.cup, eventIndex: cupEventIndex, seed: configuration.seed ?? 42
-                ))
-            }
+            let match = MatchStart(
+                id: FinishID(scope: lifetime.scope, match: UUID()), gameID: gameID,
+                title: games[gameIndex].descriptor.title, startedAt: Date(), modifier: nil,
+                participants: fixtureParticipants, admissions: admissions(for: fixtureParticipants),
+                cup: series.cup, eventIndex: cupEventIndex, seed: configuration.seed ?? 42
+            )
+            guard gameAdapter.attach(games[gameIndex], match: match, inputs: host.inputs, sink: { _, _ in }) else { return }
+            results.start(match)
+            phase = .playing
+            gameAdapter.activate(match.id)
         case "cup-setup":
             series.installFixture(games: ["pong", "sky-hop"])
             cupSetupSelection = 2
