@@ -100,6 +100,8 @@ Two passing Mac runs also logged a Swift continuation warning during captain rec
 
 Only test fixtures changed after the successful full sanitizer profiles. The PartyNet sources and tests at `cc90aa8` passed all 116 cases in Debug, Release, ASan and TSan. Both Mac sanitizer plans passed again with 85 host tests and one UI test each. Neither the serial package rerun nor the final package and host reruns logged the continuation warning. The unchanged PartyKit and controller results above come from the full profiles. Check each draft's current GitHub head for hosted CI, as restacking starts new workflows.
 
+A later full rerun at `f58824f` passed TSan. ASan passed both packages, then failed the Mac loopback progress assertion before the iOS stage. The [transport record](transport-baseline.md#stalled-writes-during-verification) describes the measurements and the controlled stalled-write test.
+
 ### Reproduction and remaining gates
 
 To isolate the Mac failure, run the original UI case without changing the scheme, launch arguments or test timeout.

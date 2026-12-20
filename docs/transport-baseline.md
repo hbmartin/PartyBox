@@ -4,7 +4,7 @@ On macOS run the following from the repository root. Keep the full Xcode log pri
 
 ```sh
 xcodebuild test -project PartyBox.xcodeproj -scheme PartyBox -testPlan PartyBox-Normal \
-  -destination 'platform=macOS' -only-testing:PartyBoxTests/PartyBoxTests/loopbackStageProgressAcrossMatches
+  -destination 'platform=macOS' '-only-testing:PartyBoxTests/PartyBoxTests/loopbackStageProgressAcrossMatches(reuseHost:)'
 ```
 
 The December 19, 2026 debug run on the PR 18 base used seed 42, six loopback bots and one captain. Each match advanced the Pong scene for one second and then injected completion. Each row summarizes deltas for the three on-court bots. The other three bots were on the bench. Compare within a single welcomed connection only. A sample counts a read of the latest accepted input, which can be reused across ticks. Unchanged input need not be sent every tick.
@@ -18,13 +18,21 @@ The December 19, 2026 debug run on the PR 18 base used seed 42, six loopback bot
 
 All three hosts stopped with no listening port or event consumer left. All twelve bench observations had zero game samples. No crash occurred in this short comparison. The full macOS host suite passed 86 tests in 17.736 seconds.
 
+## Stalled writes during verification
+
+A macOS AddressSanitizer run at `f58824f` on December 19, 2026 caught zero progress in the second fresh host. The same seed and one-second measurement window produced 56 decisions for each active seat. All three had zero subsequent loop iterations, attempts, completions, accepts, samples and send errors in that window. Two bench seats attempted one write each with no completion. The host stopped. The reused host progressed. Five unchanged repetitions passed. Address-in-use messages in the log do not establish why this happened.
+
+The controlled test `stalledDatagramDoesNotPreventTCPFallback` holds the first UDP write open. Previously the client never scheduled the next input tick, so it could not observe the one-second acknowledgment deadline. With a separate UDP writer the test observes two ordered TCP frames carrying changed input, one UDP attempt and cancellation on disconnect. The test establishes this failure mode independently. The original socket stall has no confirmed trigger. The real loopback test keeps its one-second window.
+
+The test `stalledDatagramsAllowBoundedRecoveryWithoutWaitingForCancellation` simulates sends that ignore cancellation. After a send has been outstanding for one second, the client cancels it and probes on a fresh UDP socket. Only a new acknowledgment can restore UDP. The client allows at most two unresolved sends across reconnects. If both hang, input continues over TCP until one returns and frees a slot. Late completions cannot clear the current writer. The cadence tests wait for reserved sends to complete and for the proxy to observe all sent datagrams before advancing the next tick.
+
 ## Open investigations
 
 Track the [earlier reports](https://github.com/hbmartin/PartyBox/pull/88) and later soak failures independently. Keep the failing iteration, seed, platform, first zero stage, error count, teardown status and any crash report when repeating the run.
 
 | Signature | Status | Evidence still needed |
 |---|---|---|
-| Zero sends | Open | Reproduce a stalled active seat and identify the first missing stage. |
+| Zero sends | Open | The input loop stopped advancing. Correlate a pending socket operation with the first missing tick on a real host. |
 | Network.framework fatal error | Open | Symbolicated crash trace and the last successful lifecycle transition. An address-in-use message alone cannot establish a cause. |
 | Captain timeout | Open | Correlate the welcome commit, event consumption and captain assignment. |
 | Unfinished soak | Open | Capture the last complete stage and process exit or watchdog reason through the default run. |

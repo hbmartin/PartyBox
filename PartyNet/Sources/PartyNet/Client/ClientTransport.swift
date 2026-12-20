@@ -17,6 +17,8 @@ enum InputTransportMode: Sendable {
   case tcp
 }
 
+typealias ClientDatagramSender = @Sendable (NetworkConnection<UDP>, Data) async throws -> Void
+
 typealias ClientControlSender = @Sendable (
   _ connection: ClientControlConnection,
   _ message: ClientMessage
@@ -116,7 +118,8 @@ actor ClientTransport {
 #endif
     let id: UUID
     let tcp: ClientControlConnection
-    let udp: NetworkConnection<UDP>
+    let udpEndpoint: NWEndpoint
+    var udp: NetworkConnection<UDP>?
     let welcome: Welcome
     let startedAt: AnyClock<Duration>.Instant
     var desired = DesiredInput()
@@ -126,12 +129,19 @@ actor ClientTransport {
     var lastTCPSentAt: AnyClock<Duration>.Instant?
     var lastAcknowledgedAt: AnyClock<Duration>.Instant?
     var usesTCPFallback = false
-    var fallbackProbeSequenceFloor: UInt32?
+    var minimumAcknowledgmentSequence: UInt32?
     var pingWatchdog = PingWatchdog()
     var probeNonce: UInt64?
     var sequence: UInt32 = 0
     var inputTask: Task<Void, Never>?
     var pingTask: Task<Void, Never>?
+    var udpWrite: Task<Void, Never>?
+
+    func cancelTasks() {
+      inputTask?.cancel()
+      pingTask?.cancel()
+      udpWrite?.cancel()
+    }
   }
 
   private struct PendingHandshake: Sendable {
@@ -142,6 +152,7 @@ actor ClientTransport {
   private nonisolated let eventHub = EventHub<ClientTransportEvent>()
   private let logger = Logger(subsystem: "PartyNet", category: "ClientTransport")
   private let clock: AnyClock<Duration>
+  private let datagramSender: ClientDatagramSender
   private let controlSender: ClientControlSender
   private let inputSendInterval: Duration
   private let handshakeResponseHook: (@Sendable (HostMessage) async -> Void)?
@@ -150,6 +161,8 @@ actor ClientTransport {
   private(set) var browserGeneration: UUID?
   private var receiveTasks: [UUID: Task<Void, Never>] = [:]
   private var sessions: [UUID: Session] = [:]
+  // Count cancelled sends across reconnects until their senders actually return.
+  private(set) var outstandingUDPWrites = 0
 #if DEBUG
   func progress(for connectionID: UUID) -> InputSendProgress? { sessions[connectionID]?.progress }
 #endif
@@ -161,6 +174,9 @@ actor ClientTransport {
     bonjourServiceType: String? = nil,
     handshakeResponseHook: (@Sendable (HostMessage) async -> Void)? = nil,
     runBrowser: ClientBrowserRunner? = nil,
+    datagramSender: @escaping ClientDatagramSender = { connection, bytes in
+      try await connection.send(bytes)
+    },
     controlSender: @escaping ClientControlSender = { connection, message in
       try await connection.send(message)
     }
@@ -170,6 +186,7 @@ actor ClientTransport {
     self.inputSendInterval = max(inputSendInterval, .milliseconds(1))
     self.handshakeResponseHook = handshakeResponseHook
     self.runBrowser = runBrowser ?? bonjourBrowserRunner(serviceType: bonjourServiceType)
+    self.datagramSender = datagramSender
     self.controlSender = controlSender
   }
 
@@ -179,8 +196,7 @@ actor ClientTransport {
     receiveTasks.values.forEach { $0.cancel() }
     leaveTasks.values.forEach { $0.cancel() }
     for session in sessions.values {
-      session.inputTask?.cancel()
-      session.pingTask?.cancel()
+      session.cancelTasks()
     }
   }
 
@@ -272,14 +288,10 @@ actor ClientTransport {
       else {
         throw PartyNetTransportError.invalidRemoteEndpoint
       }
-      let udp = NetworkConnection<UDP>(
-        to: .hostPort(host: hostAddress, port: udpPort),
-        using: .parameters { UDP() }.peerToPeerIncluded(false)
-      )
       var session = Session(
         id: connectionID,
         tcp: connection,
-        udp: udp,
+        udpEndpoint: .hostPort(host: hostAddress, port: udpPort),
         welcome: welcome,
         startedAt: clock.now
       )
@@ -375,6 +387,10 @@ actor ClientTransport {
     sessions[connectionID] = session
   }
 
+  func inputSequenceForTesting(connectionID: UUID) -> UInt32? {
+    sessions[connectionID]?.sequence
+  }
+
   func explicitProbeNonceForTesting(connectionID: UUID) -> UInt64? {
     sessions[connectionID]?.probeNonce
   }
@@ -406,8 +422,7 @@ actor ClientTransport {
     receiveTasks.values.forEach { $0.cancel() }
     receiveTasks.removeAll()
     for session in sessions.values {
-      session.inputTask?.cancel()
-      session.pingTask?.cancel()
+      session.cancelTasks()
     }
     sessions.removeAll()
     eventHub.finish()
@@ -490,7 +505,7 @@ actor ClientTransport {
     if shouldFallback != session.usesTCPFallback {
       if var latest = sessions[connectionID] {
         latest.usesTCPFallback = shouldFallback
-        latest.fallbackProbeSequenceFloor = shouldFallback ? latest.sequence : nil
+        if shouldFallback { latest.minimumAcknowledgmentSequence = latest.sequence }
         sessions[connectionID] = latest
       }
       eventHub.yield(
@@ -506,7 +521,7 @@ actor ClientTransport {
       } ?? true
     let udpChanged = session.desired != session.lastUDPSent
     if (!shouldFallback && (udpChanged || udpRefreshDue)) || (shouldFallback && udpRefreshDue) {
-      await sendUDPInput(connectionID: connectionID, now: now)
+      scheduleUDPInput(connectionID: connectionID, now: now)
     }
 
     guard shouldFallback else { return true }
@@ -520,33 +535,71 @@ actor ClientTransport {
     return true
   }
 
-  private func sendUDPInput(connectionID: UUID, now: AnyClock<Duration>.Instant) async {
+  private func scheduleUDPInput(connectionID: UUID, now: AnyClock<Duration>.Instant) {
     guard var session = sessions[connectionID] else { return }
+    if let write = session.udpWrite {
+      guard let started = session.lastUDPAttemptAt,
+        started.duration(to: now) >= PartyNetConstants.udpReadyTimeout
+      else { return }
+
+      // A send can ignore cancellation. Fence its completion and acknowledgment, then
+      // probe on a fresh socket without waiting for the stalled one to unwind.
+      write.cancel()
+      session.udpWrite = nil
+      session.udp = nil
+      session.minimumAcknowledgmentSequence = session.sequence
+      sessions[connectionID] = session
+    }
+    // Allow one active write and one retiring write. If both stall, TCP keeps flowing
+    // and the next eligible tick can retry as soon as either slot becomes available.
+    guard outstandingUDPWrites < 2 else { return }
+    let udp = session.udp ?? NetworkConnection<UDP>(
+      to: session.udpEndpoint,
+      using: .parameters { UDP() }.peerToPeerIncluded(false)
+    )
+    session.udp = udp
+    outstandingUDPWrites += 1
     let frame = makeInputFrame(from: session)
 #if DEBUG
     session.progress.attempts &+= 1
 #endif
-    // Record the sequence before suspending in `send`. On loopback, the acknowledgment can
-    // otherwise reenter this actor before the sequence has advanced and be rejected as unsent.
+    // Reserve the sequence before either a loopback acknowledgment or a TCP write can run.
     session.sequence &+= 1
     session.lastUDPAttemptAt = now
-    sessions[connectionID] = session
-    do {
-      try await session.udp.send(frame.encode())
-      guard var latest = sessions[connectionID] else { return }
-#if DEBUG
-      latest.progress.completed &+= 1
-#endif
-      latest.lastUDPSent = session.desired
-      latest.lastUDPSentAt = now
-      sessions[connectionID] = latest
-      eventHub.yield(.inputSent(connectionID: connectionID, transport: .udp))
-    } catch {
-#if DEBUG
-      sessions[connectionID]?.progress.errors &+= 1
-#endif
-      // A datagram path can fail independently. The acknowledgment deadline drives fallback.
+    session.udpWrite = Task { [weak self, datagramSender, desired = session.desired] in
+      let sent: DesiredInput?
+      do {
+        try Task.checkCancellation()
+        try await datagramSender(udp, frame.encode())
+        sent = desired
+      } catch {
+        sent = nil
+      }
+      await self?.finishUDPInput(connectionID: connectionID, udp: udp, sent: sent, attemptedAt: now)
     }
+    sessions[connectionID] = session
+  }
+
+  private func finishUDPInput(
+    connectionID: UUID, udp: NetworkConnection<UDP>, sent: DesiredInput?, attemptedAt: AnyClock<Duration>.Instant
+  ) {
+    outstandingUDPWrites -= 1
+    guard var session = sessions[connectionID], session.udp === udp else { return }
+    session.udpWrite = nil
+    guard let sent else {
+#if DEBUG
+      session.progress.errors &+= 1
+#endif
+      sessions[connectionID] = session
+      return
+    }
+#if DEBUG
+    session.progress.completed &+= 1
+#endif
+    session.lastUDPSent = sent
+    session.lastUDPSentAt = attemptedAt
+    sessions[connectionID] = session
+    eventHub.yield(.inputSent(connectionID: connectionID, transport: .udp))
   }
 
   private func sendTCPInput(connectionID: UUID, now: AnyClock<Duration>.Instant) async -> Bool {
@@ -592,21 +645,21 @@ actor ClientTransport {
     )
   }
 
-  private func acknowledgeUDP(sequence: UInt32, connectionID: UUID) {
+  func acknowledgeUDP(sequence: UInt32, connectionID: UUID) {
     guard var session = sessions[connectionID] else { return }
     let nextSequence = session.sequence
     let distanceFromAcknowledged = nextSequence &- sequence
     guard distanceFromAcknowledged > 0,
       distanceFromAcknowledged < (UInt32.max / 2) + 1
     else { return }
-    if let floor = session.fallbackProbeSequenceFloor {
+    if let floor = session.minimumAcknowledgmentSequence {
       let distanceFromFloor = sequence &- floor
       guard distanceFromFloor < (UInt32.max / 2) + 1 else { return }
     }
     session.lastAcknowledgedAt = clock.now
     let wasUsingFallback = session.usesTCPFallback
     session.usesTCPFallback = false
-    session.fallbackProbeSequenceFloor = nil
+    session.minimumAcknowledgmentSequence = sequence &+ 1
     sessions[connectionID] = session
     if wasUsingFallback {
       eventHub.yield(.transportMode(connectionID: connectionID, usesTCPFallback: false))
@@ -650,8 +703,7 @@ actor ClientTransport {
 
   private func removeSession(_ connectionID: UUID) {
     guard let session = sessions.removeValue(forKey: connectionID) else { return }
-    session.inputTask?.cancel()
-    session.pingTask?.cancel()
+    session.cancelTasks()
     receiveTasks.removeValue(forKey: connectionID)?.cancel()
   }
 
@@ -659,8 +711,7 @@ actor ClientTransport {
     _ connectionID: UUID
   ) -> (connection: ClientControlConnection, receiveTask: Task<Void, Never>?)? {
     guard let session = sessions.removeValue(forKey: connectionID) else { return nil }
-    session.inputTask?.cancel()
-    session.pingTask?.cancel()
+    session.cancelTasks()
     return (session.tcp, receiveTasks.removeValue(forKey: connectionID))
   }
 
