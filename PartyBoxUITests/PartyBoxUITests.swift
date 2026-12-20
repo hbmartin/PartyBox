@@ -178,6 +178,8 @@ final class PartyBoxUITests: XCTestCase {
         defer { app.terminate() }
         let prepare = element("host.history.diagnostics.prepare", in: app)
         XCTAssertTrue(prepare.waitForExistence(timeout: 5))
+        // The history window can lose focus between launch and the first click.
+        activateIfBackgrounded(app)
         // The button sits near the top of the history screen. On macOS a swipe aimed at the
         // application has no hit point, so wait for the button instead of scrolling.
         let hittable = expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: prepare)
@@ -212,13 +214,19 @@ final class PartyBoxUITests: XCTestCase {
         }
         app.launchArguments += additional
         app.launch()
-        if app.wait(for: .runningForeground, timeout: 10) { return app }
+        if !app.wait(for: .runningForeground, timeout: 10) {
+            activateIfBackgrounded(app)
+        }
+        return app
+    }
 
+    @MainActor
+    private func activateIfBackgrounded(_ app: XCUIApplication) {
         // activate() also launches a stopped app. Only retry when the original process is still running.
         let state = app.state
         switch state {
         case .runningForeground:
-            return app
+            return
         case .runningBackground:
             break
 #if os(tvOS)
@@ -227,14 +235,13 @@ final class PartyBoxUITests: XCTestCase {
 #endif
         default:
             XCTFail("The app did not stay running after launch (state \(state))")
-            return app
+            return
         }
         app.activate()
         XCTAssertTrue(
             app.wait(for: .runningForeground, timeout: 10),
             "The app did not reach the foreground after activation (state \(app.state))"
         )
-        return app
     }
 
     @MainActor

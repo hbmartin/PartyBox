@@ -38,6 +38,9 @@ jobs:
       - name: Test simulator selection
         run: bash scripts/tests/simulator-selection-test.sh
 
+      - name: Test verification stage reporting
+        run: bash scripts/tests/verification-report-test.sh
+
       - name: Test verification watchdog
         run: python3 scripts/tests/run-test-with-deadline-test.py
 
@@ -49,5 +52,5 @@ jobs:
 
       - name: Explain platform coverage
         run: >-
-          echo "Changes to PartyNet, PartyKit, PartyFault, or their test workflow also run Swift package tests on hosted macOS.
+          echo "App, test, package, configuration and verification changes also run Swift package and Mac host build checks on hosted macOS.
           The full transport suite and Apple app and simulator tests run through scripts/verify.sh normal on a development Mac."

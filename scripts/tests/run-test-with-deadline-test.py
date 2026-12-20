@@ -32,6 +32,19 @@ if sys.argv[1] == "ignore":
 print(f"test started {os.getpid()}", flush=True)
 time.sleep(120)
 """
+LEAVE_GROUP_ON_TERMINAL = """
+import os
+import subprocess
+import sys
+
+# Keep stderr attached to the terminal. Read the startup line privately so the
+# command can't exit until the helper has its own group and signal disposition.
+helper = subprocess.Popen([sys.executable, "-c", *sys.argv[1:]], stdout=subprocess.PIPE, text=True)
+if helper.stdout.readline().strip() != f"test started {helper.pid}":
+    sys.exit(1)
+print(f"command and helper {os.getpid()} {helper.pid}", flush=True)
+sys.exit(3)
+"""
 LEAVE_HELPER_ON_TERMINAL = """
 import os
 from pathlib import Path
@@ -302,7 +315,7 @@ class WatchdogTests(unittest.TestCase):
             env = ps_shim(directory, f'if [ ! -e "{attempted}" ]; then\n'
                           f'    : > "{attempted}"\n    exit 1\nfi\nexec "$PS" "$@"')
             proc = self.start_watchdog(
-                10, sys.executable, "-c", LEAVE_HELPER_ON_TERMINAL, HANG_IN_SEPARATE_GROUP, "", "default",
+                10, sys.executable, "-c", LEAVE_GROUP_ON_TERMINAL, HANG_IN_SEPARATE_GROUP, "default",
                 env=env,
             )
             helper = self.track_process(int(self.read_line(proc, "command and helper ")[-1]))
@@ -318,7 +331,7 @@ class WatchdogTests(unittest.TestCase):
             # Only the first scan succeeds, after the helper has its own process group.
             env = ps_shim(directory, f'[ -e "{listed}" ] && exit 1\n: > "{listed}"\nexec "$PS" "$@"')
             proc = self.start_watchdog(
-                10, sys.executable, "-c", LEAVE_HELPER_ON_TERMINAL, HANG_IN_SEPARATE_GROUP, "", "ignore",
+                10, sys.executable, "-c", LEAVE_GROUP_ON_TERMINAL, HANG_IN_SEPARATE_GROUP, "ignore",
                 env=env,
             )
             helper = self.track_process(int(self.read_line(proc, "command and helper ")[-1]))

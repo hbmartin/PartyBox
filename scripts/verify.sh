@@ -14,7 +14,6 @@ readonly TIMESTAMP
 ARTIFACT_DIR="${PARTYBOX_ARTIFACT_DIR:-$ROOT_DIR/.verification/$TIMESTAMP}"
 mkdir -p "$ARTIFACT_DIR"
 ARTIFACT_DIR="$(cd "$ARTIFACT_DIR" && pwd)"
-readonly ARTIFACT_DIR
 readonly PROJECT="$ROOT_DIR/PartyBox.xcodeproj"
 # shellcheck source=/dev/null
 source "$ROOT_DIR/scripts/create-verification-simulator.sh"
@@ -42,17 +41,14 @@ delete_owned_simulator() {
     xcrun simctl delete "$1"
 }
 
-cleanup() {
-    local status=$?
+teardown_verification() {
     if [[ -n "$FAULT_PID" ]] && kill -0 "$FAULT_PID" 2>/dev/null; then
         kill "$FAULT_PID" 2>/dev/null || true
         wait "$FAULT_PID" 2>/dev/null || true
     fi
     delete_owned_simulator "$IOS_UDID" >/dev/null 2>&1 || true
     delete_owned_simulator "$TVOS_UDID" >/dev/null 2>&1 || true
-    exit "$status"
 }
-trap cleanup EXIT INT TERM
 
 usage() {
     echo "usage: scripts/verify.sh [normal|asan|tsan|soak|all]"
@@ -63,40 +59,23 @@ case "$PROFILE" in
     *) usage; exit 2 ;;
 esac
 
+# shellcheck source=/dev/null
+source "$ROOT_DIR/scripts/verification-report.sh"
+install_verification_traps
+initialize_report
+readonly ARTIFACT_DIR
+
 IOS_SELECTION="$(prepare_verification_platform iOS "$IOS_DESTINATION" "$PROFILE" "$ROOT_DIR")"
 TVOS_SELECTION=""
 if [[ $PROFILE == normal || $PROFILE == all ]]; then
     TVOS_SELECTION="$(prepare_verification_platform tvOS "$TVOS_DESTINATION" "$PROFILE" "$ROOT_DIR")"
 fi
 
-run_logged() {
-    local label=$1
-    shift
-    echo "==> $label"
-    "$@" 2>&1 | tee "$ARTIFACT_DIR/$label.log"
-}
-
 run_partynet_tests() {
     local label=$1
     shift
     run_logged "$label" python3 "$ROOT_DIR/scripts/run-test-with-deadline.py" \
         "$label" "$PARTYNET_TEST_TIMEOUT_SECONDS" swift test --package-path "$ROOT_DIR/PartyNet" "$@"
-}
-
-run_xcode() {
-    local label=$1
-    shift
-    local log="$ARTIFACT_DIR/$label.log"
-    echo "==> $label"
-    set +e
-    if command -v xcbeautify >/dev/null 2>&1; then
-        xcodebuild -collect-test-diagnostics never "$@" 2>&1 | tee "$log" | xcbeautify
-    else
-        xcodebuild -collect-test-diagnostics never "$@" 2>&1 | tee "$log"
-    fi
-    local status=${PIPESTATUS[0]}
-    set -e
-    return "$status"
 }
 
 boot_owned_simulator() {
@@ -164,8 +143,13 @@ fault_control() {
 normal() {
     run_logged simulator-selection /bin/bash "$ROOT_DIR/scripts/tests/simulator-selection-test.sh"
     run_logged golden-recording-safety /bin/bash "$ROOT_DIR/scripts/tests/record-goldens-test.sh"
+    run_logged verification-report /bin/bash "$ROOT_DIR/scripts/tests/verification-report-test.sh"
+    run_logged watchdog python3 "$ROOT_DIR/scripts/tests/run-test-with-deadline-test.py"
     run_partynet_tests partynet-tests
+    require_evidence forced-loss 'completeUDPLossFallsBackThenRecoversFromProbes.*passed' partynet-tests
     run_partynet_tests partynet-release-tests -c release
+    run_logged session-discovery swift test --package-path "$ROOT_DIR/PartyKit" list
+    require_evidence session-target 'PartySessionTests[./]' session-discovery
     run_logged partykit-tests swift test --package-path "$ROOT_DIR/PartyKit"
     run_logged partykit-release-tests swift test --package-path "$ROOT_DIR/PartyKit" -c release
     run_logged partyfault-tests swift test --package-path "$ROOT_DIR/PartyFault"
@@ -173,19 +157,19 @@ normal() {
     run_xcode macos-normal -project "$PROJECT" -scheme PartyBox -testPlan PartyBox-Normal \
         -destination "${PARTYBOX_MACOS_DESTINATION:-platform=macOS}" \
         -resultBundlePath "$ARTIFACT_DIR/macos-normal.xcresult" test
+    require_evidence loopback 'releaseBotsFillSafelyAndSendRealInputFrames.*passed' macos-normal
     ensure_tvos_destination
     run_xcode tvos-normal -project "$PROJECT" -scheme PartyBox -testPlan PartyBox-Normal \
         -destination "$TVOS_DESTINATION" \
         -resultBundlePath "$ARTIFACT_DIR/tvos-normal.xcresult" test
     # Xcode's project test-plan picker does not expose test targets from the
     # local Swift package. Run its generated package scheme on tvOS explicitly.
-    (
-        cd "$ROOT_DIR/PartyKit"
-        run_xcode tvos-partygames -scheme PartyKit-Package \
-            -destination "$TVOS_DESTINATION" \
-            -only-testing:PartyGamesTests -only-testing:PartySessionTests \
-            -resultBundlePath "$ARTIFACT_DIR/tvos-partygames.xcresult" test
-    )
+    pushd "$ROOT_DIR/PartyKit" >/dev/null
+    run_xcode tvos-partygames -scheme PartyKit-Package \
+        -destination "$TVOS_DESTINATION" \
+        -only-testing:PartyGamesTests -only-testing:PartySessionTests \
+        -resultBundlePath "$ARTIFACT_DIR/tvos-partygames.xcresult" test
+    popd >/dev/null
     if [[ -n $TVOS_UDID ]]; then
         delete_owned_simulator "$TVOS_UDID"
         TVOS_UDID=""
@@ -199,6 +183,7 @@ normal() {
         -resultBundlePath "$ARTIFACT_DIR/ios-normal.xcresult" \
         PARTYBOX_FAULT_HOST="$FAULT_ADDRESS" test
 
+    require_evidence live-controller 'testLiveConnectionThroughFaultRig.*passed' ios-normal
     fault_control metrics >"$ARTIFACT_DIR/fault-metrics.json"
     run_xcode release-macos -project "$PROJECT" -scheme PartyBox \
         -configuration Release -destination 'generic/platform=macOS' CODE_SIGNING_ALLOWED=NO build
