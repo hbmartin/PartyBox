@@ -34,6 +34,12 @@ public struct FinishBatch: Equatable, Sendable {
         self.match = match
         self.cup = cup
     }
+
+    /// A retry may have a different timestamp or localized title. Never score a different result.
+    public func agreesWithResult(of stored: MatchRecord) -> Bool {
+        match.id == stored.id && match.gameID == stored.gameID && match.participants == stored.participants
+            && match.modifierTitle == stored.modifierTitle && match.metrics == stored.metrics
+    }
 }
 
 /// A duplicate carries the original stored value, even if the proposed winner differs.
