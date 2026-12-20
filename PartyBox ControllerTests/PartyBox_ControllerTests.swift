@@ -1226,6 +1226,28 @@ struct PartyBox_ControllerTests {
         #expect(backoff.recordFailure() == .seconds(1))
     }
 
+    @Test func repeatedLayoutPreservesTouchAndSessionResetReleasesHeldControls() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let phone = ControllerCoordinator(configuration: .init(arguments: [
+                "PartyBox Controller", "--ui-testing", "--scenario", "paddle-bottom", "--disable-effects",
+            ]))
+            await phone.start()
+            let payload = try PartyBoxWireCodec.encode(HostPresentation.layout(phone.layout))
+            let generation = phone.touchGestureGeneration
+            phone.client.setInput(axisX: 0.5, axisY: 0.2, buttons: .primary)
+            await phone.handleForTesting(.application(payload))
+            #expect(phone.touchGestureGeneration == generation)
+            #expect(phone.client.inputAxisX == 0.5 && phone.client.inputButtons == .primary)
+            await phone.handleForTesting(.sessionReset)
+            #expect(phone.controllerScreen == nil && phone.roster.isEmpty)
+            #expect(phone.touchGestureGeneration != generation)
+            #expect(phone.client.inputButtons.isEmpty && phone.client.inputAxisX == 0)
+            await phone.stop()
+        }
+    }
+
     @Test func passiveLayoutRefreshDoesNotNeutralizeTouchInput() async {
         await withDependencies {
             $0.continuousClock = ContinuousClock()
@@ -1259,6 +1281,42 @@ struct PartyBox_ControllerTests {
         #expect(!firstMissingSampleAfterRecoveryFailed)
         #expect(!secondMissingSampleAfterRecoveryFailed)
         #expect(thirdMissingSampleAfterRecoveryFailed)
+    }
+
+    @Test func spectatorTallyRefreshKeepsDeviceCueUntilControlsChange() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let phone = ControllerCoordinator(configuration: .init(arguments: [
+                "PartyBox Controller", "--ui-testing", "--scenario", "spectator",
+            ]))
+            await phone.start()
+            phone.deviceEffectsEnabled = true
+            let game = GameDescriptor(
+                id: "pong", title: "Pong", summary: "Winner stays", minimumPlayers: 1, maximumPlayers: 4,
+                modifiers: [.init(id: "fast-ball", title: "Fast Ball", detail: "+25% initial speed")]
+            )
+            let updated = SpectatorScreenFactory.make(game: game, state: .init(
+                role: .waiting(position: 2), choices: game.modifiers, tallies: ["fast-ball": 1], selection: nil
+            ))
+            let layout = HostPresentation.layout(.game(.init(gameID: game.id, payload: try PartyBoxWireCodec.encode(updated))))
+            let cue = DeviceCue(colorHex: "#FF375F")
+            let generation = phone.touchGestureGeneration
+            await phone.handleForTesting(.application(try PartyBoxWireCodec.encode(HostPresentation.deviceCue(cue))))
+            await phone.handleForTesting(.application(try PartyBoxWireCodec.encode(layout)))
+            #expect(phone.controllerScreen == updated)
+            #expect(phone.touchGestureGeneration == generation)
+            #expect(phone.currentDeviceCue == cue)
+
+            let paddle = ControllerScreen(accessibilityID: "paddle", accentColorHex: "#32E6FF", components: [
+                .axisSurface(.init(id: "track", binding: .horizontal, instruction: "DRAG")),
+            ])
+            let active = HostPresentation.layout(.game(.init(gameID: game.id, payload: try PartyBoxWireCodec.encode(paddle))))
+            await phone.handleForTesting(.application(try PartyBoxWireCodec.encode(active)))
+            #expect(phone.touchGestureGeneration != generation)
+            #expect(phone.currentDeviceCue == nil)
+            await phone.stop()
+        }
     }
 
     @Test func deviceCueHapticsRemainIndependentFromScreenEffects() {
