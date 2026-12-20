@@ -2135,6 +2135,13 @@ struct PartyBoxTests {
                 let matchIDs = savedMatches.map(\.id)
                 let savedCupIDs = await JSONRecordStore<CupRecord>(fileURL: cupArchive).all().map(\.id)
                 try #require(savedCupIDs.count == (checkpoint == .cup ? 1 : 0))
+                // Characterize the current gap between persistence and publication. Replace
+                // these phase/scene expectations when the host gains a finishing phase.
+                #expect(coordinator.phase == .playing)
+                #expect((coordinator.currentScene != nil) == (checkpoint == .finalMatch))
+                let publishedIDs = checkpoint == .finalMatch ? Array(matchIDs.prefix(2)) : matchIDs
+                #expect(coordinator.historyRecords.reversed().map(\.id) == publishedIDs)
+                #expect(coordinator.cupRecords.isEmpty)
                 #expect(originalLog.cupResults.isEmpty)
                 await original.stop()
                 await captain.stop()
@@ -2540,6 +2547,83 @@ struct PartyBoxTests {
         #expect(cup.matchRecordIDs == [match.id])
         #expect(cup.standings.map(\.eventWins).reduce(0, +) == 1)
         #expect(coordinator.phase == .cupComplete(cup))
+    }
+
+    @Test(arguments: CupSaveCheckpoint.allCases)
+    func finalCupSurvivesOneFailedArchiveWrite(blocked: CupSaveCheckpoint) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let matchURL = directory.appendingPathComponent("history-v1.json")
+        let cupURL = directory.appendingPathComponent("cups-v1.json")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let coordinator = HostCoordinator(
+            configuration: .init(arguments: ["PartyBox", "--scenario", "cup-final-match", "--disable-effects"]),
+            historyFileURL: matchURL
+        )
+        try await withHostCleanup(coordinator) {
+            await coordinator.start()
+            // A directory at exactly one archive path makes that file replacement fail.
+            let matchBlocked = blocked == .finalMatch
+            try FileManager.default.createDirectory(at: matchBlocked ? matchURL : cupURL, withIntermediateDirectories: true)
+            let players = coordinator.host.players
+            let winner = try #require(players.first?.id)
+            await coordinator.finishCurrentMatchForTesting(gameOutcome(for: players, winner: winner))
+
+            let match = try #require(coordinator.historyRecords.first)
+            let cup = try #require(coordinator.cupRecords.first)
+            #expect(coordinator.phase == .cupComplete(cup))
+            #expect(cup.matchRecordIDs == [match.id])
+            let winnerID = try #require(match.participants.first { $0.outcome == .won }?.controllerID)
+            #expect(cup.champions.map(\.controllerID) == [winnerID])
+            #expect((coordinator.matchHistoryPersistenceError != nil) == matchBlocked)
+            #expect((coordinator.cupHistoryPersistenceError != nil) == !matchBlocked)
+
+            let savedMatches = await JSONRecordStore<MatchRecord>(fileURL: matchURL).all()
+            let savedCups = await JSONRecordStore<CupRecord>(fileURL: cupURL).all()
+            #expect(savedMatches.map(\.id) == (matchBlocked ? [] : [match.id]))
+            #expect(savedCups.map(\.id) == (matchBlocked ? [cup.id] : []))
+            #expect(savedCups.first?.matchRecordIDs == (matchBlocked ? [match.id] : nil))
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func clearQueuedAtFinalMatchRunsAfterBothCupWrites() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let matchURL = directory.appendingPathComponent("history-v1.json")
+        let cupURL = directory.appendingPathComponent("cups-v1.json")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let coordinator = HostCoordinator(
+            configuration: .init(arguments: ["PartyBox", "--scenario", "cup-final-match", "--disable-effects"]),
+            historyFileURL: matchURL
+        )
+        let pendingSave = CleanupGate()
+        try await withHostCleanup(coordinator, gates: [pendingSave]) {
+            await coordinator.start()
+            let players = coordinator.host.players
+            let winner = try #require(players.first?.id)
+            coordinator.setFinishMatchCheckpointForTesting { await pendingSave.wait() }
+            var writtenCups: [CupRecord] = []
+            coordinator.setFinishCupCheckpointForTesting {
+                writtenCups = await JSONRecordStore<CupRecord>(fileURL: cupURL).all()
+            }
+            coordinator.handleGameEventsForTesting([.completed(gameOutcome(for: players, winner: winner))])
+            try await waitUntil { pendingSave.isWaiting }
+            let appendID = try #require(coordinator.historyOperationIDForTesting)
+            let matches = await JSONRecordStore<MatchRecord>(fileURL: matchURL).all()
+            try #require(matches.count == 1)
+
+            coordinator.requestHistoryClear()
+            let clear = Task { await coordinator.confirmHistoryClear() }
+            // Establish that clear has joined the queue before releasing the match write.
+            try await waitUntil { coordinator.historyOperationIDForTesting.map { $0 != appendID } == true }
+            pendingSave.release()
+            await clear.value
+
+            #expect(writtenCups.map(\.matchRecordIDs) == [matches.map(\.id)])
+            #expect(coordinator.historyRecords.isEmpty && coordinator.cupRecords.isEmpty)
+            #expect(coordinator.historyPersistenceError == nil)
+            #expect(await JSONRecordStore<MatchRecord>(fileURL: matchURL).all().isEmpty)
+            #expect(await JSONRecordStore<CupRecord>(fileURL: cupURL).all().isEmpty)
+        }
     }
 
     @Test func failedCupEventStartDoesNotAdvanceTheEventIndex() async {
