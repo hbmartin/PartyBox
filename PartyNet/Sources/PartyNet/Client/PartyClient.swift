@@ -320,6 +320,11 @@ public final class PartyClient {
 
     @ObservationIgnored var onInputEnqueuedForTesting: (() -> Void)?
 
+    func inputSequenceForTesting() async -> UInt32? {
+        guard let connectionID else { return nil }
+        return await transport.inputSequenceForTesting(connectionID: connectionID)
+    }
+
     func waitForInputFlushForTesting() async {
         await inputFlushTask?.value
     }

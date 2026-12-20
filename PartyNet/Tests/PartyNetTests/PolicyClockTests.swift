@@ -207,7 +207,7 @@ extension NetworkIntegrationTests {
 
     @Test func changedInputAndRefreshUseDeterministicCadence() async throws {
       try await withInputRig(name: "Cadence") { client, rig, clock in
-        var ticks = InputLoopTicks(clock)
+        var ticks = InputLoopTicks(clock, client: client, rig: rig)
         client.setAxes(axisX: 0.25)
         await client.waitForInputFlushForTesting()
         try await ticks.advance(to: .milliseconds(15))
@@ -236,8 +236,8 @@ extension NetworkIntegrationTests {
     }
 
     @Test func unchangedMotionAvailabilityDoesNotEnqueueInput() async throws {
-      try await withInputRig(name: "Motion Cadence") { client, _, clock in
-        var ticks = InputLoopTicks(clock)
+      try await withInputRig(name: "Motion Cadence") { client, rig, clock in
+        var ticks = InputLoopTicks(clock, client: client, rig: rig)
         try await ticks.advance(to: .milliseconds(16))
         try await waitUntil { client.inputFramesSent == 1 }
         let baselineSendCount = client.inputFramesSent
@@ -265,7 +265,7 @@ extension NetworkIntegrationTests {
 
     @Test func acknowledgmentLossUsesTCPAndUDPProbesUntilRecovery() async throws {
       try await withInputRig(name: "Fallback Clock", profile: FaultRigProfile(udpDropPolicy: .rate(1))) { client, rig, clock in
-        var ticks = InputLoopTicks(clock)
+        var ticks = InputLoopTicks(clock, client: client, rig: rig)
         client.setAxes(axisX: 0.75)
         await client.waitForInputFlushForTesting()
 
@@ -307,12 +307,17 @@ extension NetworkIntegrationTests {
       }
     }
 
+    @MainActor
     private struct InputLoopTicks {
+      let client: PartyClient
+      let rig: FaultRig
       let clock: ManualTestClock
       let start: ManualTestClock.Instant
       var nextTick: ManualTestClock.Instant
 
-      init(_ clock: ManualTestClock) {
+      init(_ clock: ManualTestClock, client: PartyClient, rig: FaultRig) {
+        self.client = client
+        self.rig = rig
         self.clock = clock
         start = clock.now
         nextTick = start.advanced(by: .milliseconds(16))
@@ -320,13 +325,21 @@ extension NetworkIntegrationTests {
 
       mutating func advance(to elapsed: Duration, sourceLocation: SourceLocation = #_sourceLocation) async throws {
         let target = start.advanced(by: elapsed)
+        try await clock.waitForSleep(until: nextTick, sourceLocation: sourceLocation)
         while nextTick <= target {
-          try await clock.waitForSleep(until: nextTick, sourceLocation: sourceLocation)
           clock.advance(to: nextTick)
           nextTick = nextTick.advanced(by: .milliseconds(16))
+          try await clock.waitForSleep(until: nextTick, sourceLocation: sourceLocation)
+
+          // The next sleep means all input sequences were reserved. In this fresh,
+          // error-free session, each must also complete and each UDP frame reach the proxy.
+          let reserved = try #require(await client.inputSequenceForTesting(), sourceLocation: sourceLocation)
+          try await waitUntilAsync { [client, rig] in
+            guard await client.inputFramesSent == UInt64(reserved) else { return false }
+            let metrics = await rig.proxy.currentMetrics()
+            return await client.udpInputFramesSent == metrics.udpReceived
+          }
         }
-        // The next sleep is registered only after all work from the previous tick returned.
-        try await clock.waitForSleep(until: nextTick, sourceLocation: sourceLocation)
         clock.advance(to: target)
       }
     }

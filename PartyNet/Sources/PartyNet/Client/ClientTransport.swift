@@ -118,7 +118,8 @@ actor ClientTransport {
 #endif
     let id: UUID
     let tcp: ClientControlConnection
-    let udp: NetworkConnection<UDP>
+    let udpEndpoint: NWEndpoint
+    var udp: NetworkConnection<UDP>?
     let welcome: Welcome
     let startedAt: AnyClock<Duration>.Instant
     var desired = DesiredInput()
@@ -128,7 +129,7 @@ actor ClientTransport {
     var lastTCPSentAt: AnyClock<Duration>.Instant?
     var lastAcknowledgedAt: AnyClock<Duration>.Instant?
     var usesTCPFallback = false
-    var fallbackProbeSequenceFloor: UInt32?
+    var minimumAcknowledgmentSequence: UInt32?
     var pingWatchdog = PingWatchdog()
     var probeNonce: UInt64?
     var sequence: UInt32 = 0
@@ -160,6 +161,8 @@ actor ClientTransport {
   private(set) var browserGeneration: UUID?
   private var receiveTasks: [UUID: Task<Void, Never>] = [:]
   private var sessions: [UUID: Session] = [:]
+  // Count cancelled sends across reconnects until their senders actually return.
+  private(set) var outstandingUDPWrites = 0
 #if DEBUG
   func progress(for connectionID: UUID) -> InputSendProgress? { sessions[connectionID]?.progress }
 #endif
@@ -285,14 +288,10 @@ actor ClientTransport {
       else {
         throw PartyNetTransportError.invalidRemoteEndpoint
       }
-      let udp = NetworkConnection<UDP>(
-        to: .hostPort(host: hostAddress, port: udpPort),
-        using: .parameters { UDP() }.peerToPeerIncluded(false)
-      )
       var session = Session(
         id: connectionID,
         tcp: connection,
-        udp: udp,
+        udpEndpoint: .hostPort(host: hostAddress, port: udpPort),
         welcome: welcome,
         startedAt: clock.now
       )
@@ -386,6 +385,10 @@ actor ClientTransport {
       flags: flags
     )
     sessions[connectionID] = session
+  }
+
+  func inputSequenceForTesting(connectionID: UUID) -> UInt32? {
+    sessions[connectionID]?.sequence
   }
 
   func explicitProbeNonceForTesting(connectionID: UUID) -> UInt64? {
@@ -502,7 +505,7 @@ actor ClientTransport {
     if shouldFallback != session.usesTCPFallback {
       if var latest = sessions[connectionID] {
         latest.usesTCPFallback = shouldFallback
-        latest.fallbackProbeSequenceFloor = shouldFallback ? latest.sequence : nil
+        if shouldFallback { latest.minimumAcknowledgmentSequence = latest.sequence }
         sessions[connectionID] = latest
       }
       eventHub.yield(
@@ -533,9 +536,29 @@ actor ClientTransport {
   }
 
   private func scheduleUDPInput(connectionID: UUID, now: AnyClock<Duration>.Instant) {
-    // A stalled datagram must leave the input clock free to enter TCP fallback. Sample the
-    // latest input on the next eligible tick instead of queuing writes behind this one.
-    guard var session = sessions[connectionID], session.udpWrite == nil else { return }
+    guard var session = sessions[connectionID] else { return }
+    if let write = session.udpWrite {
+      guard let started = session.lastUDPAttemptAt,
+        started.duration(to: now) >= PartyNetConstants.udpReadyTimeout
+      else { return }
+
+      // A send can ignore cancellation. Fence its completion and acknowledgment, then
+      // probe on a fresh socket without waiting for the stalled one to unwind.
+      write.cancel()
+      session.udpWrite = nil
+      session.udp = nil
+      session.minimumAcknowledgmentSequence = session.sequence
+      sessions[connectionID] = session
+    }
+    // Allow one active write and one retiring write. If both stall, TCP keeps flowing
+    // and the next eligible tick can retry as soon as either slot becomes available.
+    guard outstandingUDPWrites < 2 else { return }
+    let udp = session.udp ?? NetworkConnection<UDP>(
+      to: session.udpEndpoint,
+      using: .parameters { UDP() }.peerToPeerIncluded(false)
+    )
+    session.udp = udp
+    outstandingUDPWrites += 1
     let frame = makeInputFrame(from: session)
 #if DEBUG
     session.progress.attempts &+= 1
@@ -543,22 +566,25 @@ actor ClientTransport {
     // Reserve the sequence before either a loopback acknowledgment or a TCP write can run.
     session.sequence &+= 1
     session.lastUDPAttemptAt = now
-    session.udpWrite = Task { [weak self, datagramSender, udp = session.udp, desired = session.desired] in
+    session.udpWrite = Task { [weak self, datagramSender, desired = session.desired] in
+      let sent: DesiredInput?
       do {
         try Task.checkCancellation()
         try await datagramSender(udp, frame.encode())
-        await self?.finishUDPInput(connectionID: connectionID, sent: desired, attemptedAt: now)
+        sent = desired
       } catch {
-        await self?.finishUDPInput(connectionID: connectionID, sent: nil, attemptedAt: now)
+        sent = nil
       }
+      await self?.finishUDPInput(connectionID: connectionID, udp: udp, sent: sent, attemptedAt: now)
     }
     sessions[connectionID] = session
   }
 
   private func finishUDPInput(
-    connectionID: UUID, sent: DesiredInput?, attemptedAt: AnyClock<Duration>.Instant
+    connectionID: UUID, udp: NetworkConnection<UDP>, sent: DesiredInput?, attemptedAt: AnyClock<Duration>.Instant
   ) {
-    guard var session = sessions[connectionID] else { return }
+    outstandingUDPWrites -= 1
+    guard var session = sessions[connectionID], session.udp === udp else { return }
     session.udpWrite = nil
     guard let sent else {
 #if DEBUG
@@ -619,21 +645,21 @@ actor ClientTransport {
     )
   }
 
-  private func acknowledgeUDP(sequence: UInt32, connectionID: UUID) {
+  func acknowledgeUDP(sequence: UInt32, connectionID: UUID) {
     guard var session = sessions[connectionID] else { return }
     let nextSequence = session.sequence
     let distanceFromAcknowledged = nextSequence &- sequence
     guard distanceFromAcknowledged > 0,
       distanceFromAcknowledged < (UInt32.max / 2) + 1
     else { return }
-    if let floor = session.fallbackProbeSequenceFloor {
+    if let floor = session.minimumAcknowledgmentSequence {
       let distanceFromFloor = sequence &- floor
       guard distanceFromFloor < (UInt32.max / 2) + 1 else { return }
     }
     session.lastAcknowledgedAt = clock.now
     let wasUsingFallback = session.usesTCPFallback
     session.usesTCPFallback = false
-    session.fallbackProbeSequenceFloor = nil
+    session.minimumAcknowledgmentSequence = sequence &+ 1
     sessions[connectionID] = session
     if wasUsingFallback {
       eventHub.yield(.transportMode(connectionID: connectionID, usesTCPFallback: false))

@@ -76,6 +76,32 @@ extension NetworkIntegrationTests {
       }
     }
 
+    private actor StalledDatagrams {
+      private var pending: [UInt32: CheckedContinuation<Void, Never>] = [:]
+      private var open = false
+      private(set) var sockets: [UInt32: ObjectIdentifier] = [:]
+      private(set) var cancelled: Set<UInt32> = []
+
+      func send(_ connection: NetworkConnection<UDP>, _ data: Data) async throws {
+        let frame = try #require(InputFrame(data: data))
+        sockets[frame.sequence] = ObjectIdentifier(connection)
+        guard !open else { return }
+        // Model a sender that reports success even after cancellation.
+        await withCheckedContinuation { pending[frame.sequence] = $0 }
+        if Task.isCancelled { cancelled.insert(frame.sequence) }
+      }
+
+      func release(_ sequence: UInt32) {
+        pending.removeValue(forKey: sequence)?.resume()
+      }
+
+      func releaseAll() {
+        open = true
+        for continuation in pending.values { continuation.resume() }
+        pending.removeAll()
+      }
+    }
+
     private actor CompletionProbe {
       private(set) var completed = false
 
@@ -1349,8 +1375,9 @@ extension NetworkIntegrationTests {
         }
       ) { transport, connectionID in
         let start = clock.now
-        let first = start.advanced(by: interval)
-        try await clock.waitForSleep(until: first)
+        // A late first tick leaves room for two TCP writes before the send itself expires.
+        let first = start.advanced(by: .milliseconds(250))
+        try await clock.waitForSleep(until: start.advanced(by: interval))
         clock.advance(to: first)
         try await waitUntilAsync { await gate.isBlocking }
         await transport.setInput(
@@ -1371,6 +1398,82 @@ extension NetworkIntegrationTests {
         #expect(await gate.isBlocking)
         await transport.disconnect(connectionID: connectionID, sendLeave: false)
         try await waitUntilAsync { !(await gate.isBlocking) }
+      }
+    }
+
+    @Test func stalledDatagramsAllowBoundedRecoveryWithoutWaitingForCancellation() async throws {
+      let clock = ManualTestClock()
+      let datagrams = StalledDatagrams()
+      let fallback = WriteProbe()
+      let interval = Duration.milliseconds(16)
+      try await withAsyncCleanup {
+        try await withWelcomedTransport(
+          displayName: "Stalled Probes", clock: clock, inputSendInterval: interval,
+          datagramSender: { try await datagrams.send($0, $1) },
+          controlSender: { connection, message in
+            if case .input = message { await fallback.markStarted() }
+            try await connection.send(message)
+          }
+        ) { transport, connectionID in
+          let start = clock.now
+          func tick(_ milliseconds: Int) async throws {
+            try await clock.waitForSleep(until: clock.now.advanced(by: interval))
+            clock.advance(to: start.advanced(by: .milliseconds(milliseconds)))
+            try await clock.waitForSleep(until: clock.now.advanced(by: interval))
+          }
+
+          try await tick(16)
+          try await waitUntilAsync { await datagrams.sockets[0] != nil }
+          try await tick(1000)
+          #expect(await fallback.count == 1)
+          try await tick(1016)
+          try await waitUntilAsync { await datagrams.sockets[2] != nil }
+          let sockets = await datagrams.sockets
+          #expect(sockets[0] != sockets[2])
+          #expect(await transport.outstandingUDPWrites == 2)
+
+          // Only the new probe can restore UDP while the original sender is still blocked.
+          await transport.acknowledgeUDP(sequence: 0, connectionID: connectionID)
+          try await tick(1040)
+          #expect(await fallback.count == 2)
+          await datagrams.release(2)
+          try await waitUntilAsync { await transport.outstandingUDPWrites == 1 }
+          await transport.acknowledgeUDP(sequence: 2, connectionID: connectionID)
+          try await tick(1088)
+          #expect(await fallback.count == 2)
+
+          // Stall a second send. A late acknowledgment must not extend UDP readiness.
+          try await tick(1216)
+          try await waitUntilAsync { await datagrams.sockets[4] != nil }
+          await transport.acknowledgeUDP(sequence: 0, connectionID: connectionID)
+          try await tick(2040)
+          #expect(await fallback.count == 3)
+          try await tick(2216)
+          try await tick(3216)
+          #expect(await fallback.count == 5)
+          #expect(await transport.outstandingUDPWrites == 2)
+          #expect(await transport.inputSequenceForTesting(connectionID: connectionID) == 8)
+
+          // Free one slot. The first sender's late success must not clear its successor.
+          await datagrams.release(4)
+          try await waitUntilAsync { await transport.outstandingUDPWrites == 1 }
+          try await tick(3416)
+          try await waitUntilAsync { await datagrams.sockets[8] != nil }
+          await datagrams.release(0)
+          try await waitUntilAsync { await transport.outstandingUDPWrites == 1 }
+          try await tick(3616)
+          #expect(await fallback.count == 7)
+          #expect(await transport.inputSequenceForTesting(connectionID: connectionID) == 11)
+          #expect(await datagrams.cancelled == [0, 4])
+
+          await transport.disconnect(connectionID: connectionID, sendLeave: false)
+          await datagrams.release(8)
+          try await waitUntilAsync { await transport.outstandingUDPWrites == 0 }
+          #expect(await datagrams.cancelled == [0, 4, 8])
+          #expect(await transport.inputSequenceForTesting(connectionID: connectionID) == nil)
+        }
+      } cleanup: {
+        await datagrams.releaseAll()
       }
     }
 
