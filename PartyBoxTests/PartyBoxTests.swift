@@ -1669,12 +1669,12 @@ struct PartyBoxTests {
                 await returning.stop()
                 try await waitUntil { host.admissionID(for: controllerID) == nil }
                 await fresh.connect(host: "127.0.0.1", port: port)
-                let freshAdmission = try #require(host.admissionID(for: controllerID))
-                #expect(freshAdmission != admissionID)
                 try await waitUntil {
                     guard case .menu? = freshLog.latest else { return false }
                     return true
                 }
+                let freshAdmission = try #require(host.admissionID(for: controllerID))
+                #expect(freshAdmission != admissionID)
                 #expect(freshLog.resultIDs.isEmpty)
             }
         }
@@ -1707,18 +1707,21 @@ struct PartyBoxTests {
                 let captainID = try #require(captain.player?.id)
                 await original.connect(host: "127.0.0.1", port: port)
                 let peerID = try #require(original.player?.id)
-                let originalAdmission = try #require(host.admissionID(for: controllerID))
                 for client in others { await client.connect(host: "127.0.0.1", port: port) }
-                try await waitUntil { host.players.filter(\.isConnected).count == 4 && coordinator.captainID == captainID }
+                try await waitUntil { coordinator.connectedHumanCount == 4 && coordinator.captainID == captainID }
+                let originalAdmission = try #require(host.admissionID(for: controllerID))
                 let outcome = gameOutcome(for: host.players, winner: captainID)
                 coordinator.perform(.select)
                 coordinator.perform(.select)
                 try #require(coordinator.phase == .playing)
 
                 await original.stop()
-                try await waitUntil { host.admissionID(for: controllerID) == nil }
+                try await waitUntil {
+                    host.admissionID(for: controllerID) == nil && coordinator.connectedHumanCount == 3
+                }
                 await readmitted.connect(host: "127.0.0.1", port: port)
                 try #require(readmitted.player?.id == peerID)
+                try await waitUntil { coordinator.connectedHumanCount == 4 }
                 let newAdmission = try #require(host.admissionID(for: controllerID))
                 try #require(newAdmission != originalAdmission)
                 if !remainsConnectedAtFinish {
@@ -2304,8 +2307,9 @@ struct PartyBoxTests {
                 let captainID = try #require(captain.player?.id)
                 await original.connect(host: "127.0.0.1", port: port)
                 let originalID = try #require(original.player?.id)
+                // Receiving a welcome can precede the host's membership commit.
+                try await waitUntil { coordinator.captainID == captainID && coordinator.connectedHumanCount == 2 }
                 let originalAdmission = try #require(host.admissionID(for: controllerID))
-                try await waitUntil { coordinator.captainID == captainID && host.players.filter(\.isConnected).count == 2 }
                 try selectThreeCupEvents(coordinator)
 
                 coordinator.perform(.select, source: .controller(originalID))
@@ -2315,9 +2319,12 @@ struct PartyBoxTests {
                 #expect(openingPoints == 8)
 
                 await original.stop()
-                try await waitUntil { host.admissionID(for: controllerID) == nil }
+                try await waitUntil {
+                    host.admissionID(for: controllerID) == nil && coordinator.connectedHumanCount == 1
+                }
                 await readmitted.connect(host: "127.0.0.1", port: port)
                 let peerID = try #require(readmitted.player?.id)
+                try await waitUntil { coordinator.connectedHumanCount == 2 }
                 let newAdmission = try #require(host.admissionID(for: controllerID))
                 try #require(newAdmission != originalAdmission)
                 let outcome = gameOutcome(for: host.players, winner: captainID)
