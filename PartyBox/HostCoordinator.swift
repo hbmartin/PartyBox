@@ -5,6 +5,7 @@ import PartyBoxCore
 import PartyGameRuntime
 import PartyGames
 import PartyNet
+import PartySession
 import SpriteKit
 
 struct ReactionBurst: Identifiable, Equatable {
@@ -157,9 +158,11 @@ final class HostCoordinator {
         set { botDirector.needsReconciliation = newValue }
     }
     @ObservationIgnored private var reactionTasks: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var isStarted = false
-    @ObservationIgnored private var lifecycleGeneration = UUID()
-    @ObservationIgnored private var cupReplaySessionID = UUID()
+    @ObservationIgnored private let events = HostEventQueue()
+    @ObservationIgnored private var lifetime = HostLifetime()
+    private var isStarted: Bool { lifetime.running }
+    private var lifecycleGeneration: UUID { lifetime.scope.run }
+    private var cupReplaySessionID: UUID { lifetime.scope.party }
     @ObservationIgnored private var currentParticipants: [GameParticipant] = []
     @ObservationIgnored private var currentMatchAdmissions: [ControllerID: UUID] = [:]
     @ObservationIgnored private var currentMatchID: UUID?
@@ -321,13 +324,8 @@ final class HostCoordinator {
 
     private func start(preservingHostInstanceID: UUID?) async {
         guard !isStarted else { return }
-        if preservingHostInstanceID == nil {
-            cupReplaySessionID = UUID()
-            cupReplays.removeAll()
-        }
-        let generation = UUID()
-        lifecycleGeneration = generation
-        isStarted = true
+        if preservingHostInstanceID == nil { cupReplays.removeAll() }
+        let generation = lifetime.begin(recovering: preservingHostInstanceID != nil)
 #if DEBUG
         if let checkpoint = startCheckpointForTesting { await checkpoint() }
 #endif
@@ -348,7 +346,7 @@ final class HostCoordinator {
         hostEventsTask = Task { [weak self] in
             for await event in stream {
                 guard let self else { return }
-                await self.handle(event, generation: generation)
+                self.events.send { self.handle(event, generation: generation) }
             }
             await self?.recoverFromHostEventStreamEnding(generation: generation, cancelConsumer: false)
         }
@@ -385,9 +383,7 @@ final class HostCoordinator {
         cleanup: @MainActor () async -> Void
     ) async {
         guard lifecycleGeneration == generation else { return }
-        isStarted = false
-        let failureGeneration = UUID()
-        lifecycleGeneration = failureGeneration
+        let failureGeneration = lifetime.end(preservingParty: false)
         hostEventsTask?.cancel()
         hostEventsTask = nil
         await cleanup()
@@ -485,9 +481,7 @@ final class HostCoordinator {
     }
 
     func stop() async {
-        isStarted = false
-        lifecycleGeneration = UUID()
-        cupReplaySessionID = UUID()
+        lifetime.end(preservingParty: false)
         cupReplays.removeAll()
 #if DEBUG
         records.beforeInstallingHistoryForTesting = nil
@@ -544,6 +538,14 @@ final class HostCoordinator {
         _ action: PartyBoxCore.MenuAction,
         source: HostInputSource = .local,
         now suppliedNow: ContinuousClock.Instant? = nil
+    ) {
+        events.send { [self] in
+            applyMenuAction(action, source: source, now: suppliedNow)
+        }
+    }
+
+    private func applyMenuAction(
+        _ action: PartyBoxCore.MenuAction, source: HostInputSource, now suppliedNow: ContinuousClock.Instant?
     ) {
         // Screenshot fixtures can opt out of navigation caused by stray focus or keyboard events.
         if configuration.freezeScenario { return }
@@ -692,7 +694,7 @@ final class HostCoordinator {
         await records.clear()
     }
 
-    private func handle(_ event: HostEvent, generation: UUID) async {
+    private func handle(_ event: HostEvent, generation: UUID) {
         guard isStarted, lifecycleGeneration == generation else { return }
         switch event {
         case .rosterChanged(let roster):
@@ -744,16 +746,16 @@ final class HostCoordinator {
             requestBotReconciliation()
         case let .application(playerID, payload):
             guard let command = try? PartyBoxWireCodec.decode(ControllerCommand.self, from: payload) else { return }
-            await handle(command, from: playerID)
+            handle(command, from: playerID)
         case .failure(let message):
             statusMessage = message
         }
     }
 
-    private func handle(_ command: ControllerCommand, from playerID: PlayerID) async {
+    private func handle(_ command: ControllerCommand, from playerID: PlayerID) {
         switch command {
         case .lobby(let action): handleLobbyAction(action, from: playerID)
-        case .menu(let action): perform(action, source: .controller(playerID))
+        case .menu(let action): applyMenuAction(action, source: .controller(playerID), now: nil)
         case .game(let envelope):
             guard flow.authorizesGameAction(
                 gameID: envelope.gameID,
@@ -1539,9 +1541,7 @@ final class HostCoordinator {
     private func recoverFromHostEventStreamEnding(generation: UUID, cancelConsumer: Bool) async {
         guard isStarted, lifecycleGeneration == generation else { return }
         let preservedHostInstanceID = host.hostInstanceID
-        isStarted = false
-        let recoveryGeneration = UUID()
-        lifecycleGeneration = recoveryGeneration
+        let recoveryGeneration = lifetime.end(preservingParty: true)
         let consumer = hostEventsTask
         hostEventsTask = nil
         if cancelConsumer { consumer?.cancel() }
@@ -1652,9 +1652,7 @@ final class HostCoordinator {
     func simulateSuspendedStartFailureForTesting(
         cleanup: @escaping @MainActor () async -> Void
     ) async {
-        let generation = UUID()
-        lifecycleGeneration = generation
-        isStarted = true
+        let generation = lifetime.begin(recovering: false)
         await handleStartFailure(
             SimulatedStartFailure(),
             generation: generation,
