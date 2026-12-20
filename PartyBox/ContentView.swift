@@ -2,6 +2,7 @@ import PartyNet
 import PartyBoxCore
 import PartyGameRuntime
 import SpriteKit
+import PartySession
 import SwiftUI
 
 struct ContentView: View {

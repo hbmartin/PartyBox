@@ -29,13 +29,6 @@ final class HostBotDirector {
         difficultyByGameID[gameID] = difficulty
     }
 
-    func desiredCount(configuredCount: Int, connectedHumanCount: Int) -> Int {
-        if configuredCount > 0 {
-            return min(configuredCount, max(0, PartyNetConstants.maximumControllers - connectedHumanCount))
-        }
-        return min(botFillTarget, max(0, PartyBoxRuntimeLimits.releasePartySize - connectedHumanCount))
-    }
-
     func reconcile(
         host: PartyHost,
         port: UInt16,
