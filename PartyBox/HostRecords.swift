@@ -168,6 +168,7 @@ final class HostRecords {
             }
             receive(.match(batch.id, canonical, result))
 
+            guard result.wasInserted || batch.agreesWithResult(of: canonical) else { return }
             if let cup = batch.cup {
                 let (saved, outcome) = await saveCup(cup, afterSaving: afterCup, shouldPublish: installCup)
                 receive(.cup(batch.id, saved, outcome))
