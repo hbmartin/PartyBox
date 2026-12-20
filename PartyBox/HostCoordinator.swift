@@ -55,7 +55,7 @@ final class HostCoordinator {
             flow.phase = newValue
         }
     }
-    private(set) var turnOrder = TurnOrder()
+    var turnOrder: TurnOrder { series.turnOrder }
     private(set) var statusMessage = "Starting local party…"
     private(set) var menuSelection: Int {
         get { flow.menuSelection }
@@ -92,40 +92,20 @@ final class HostCoordinator {
         get { botDirector.botDifficultyChange }
         set { botDirector.botDifficultyChange = newValue }
     }
-    private(set) var cupSetupSelection: Int {
-        get { cup.cupSetupSelection }
-        set { cup.cupSetupSelection = newValue }
-    }
-    private(set) var selectedCupGameIDs: [String] {
-        get { cup.selectedCupGameIDs }
-        set { cup.selectedCupGameIDs = newValue }
-    }
-    private(set) var cupEventIndex: Int {
-        get { cup.cupEventIndex }
-        set { cup.cupEventIndex = newValue }
-    }
-    private(set) var cupPoints: [ControllerID: Int] {
-        get { cup.cupPoints }
-        set { cup.cupPoints = newValue }
-    }
-    private(set) var cupEventWins: [ControllerID: Int] {
-        get { cup.cupEventWins }
-        set { cup.cupEventWins = newValue }
-    }
-    private(set) var cupParticipants: [GameParticipant] {
-        get { cup.cupParticipants }
-        set { cup.cupParticipants = newValue }
-    }
-    private(set) var currentMatchIsCup: Bool {
-        get { cup.currentMatchIsCup }
-        set { cup.currentMatchIsCup = newValue }
-    }
+    private(set) var cupSetupSelection = 0
+    var selectedCupGameIDs: [String] { series.selection }
+    var cupEventIndex: Int { series.cupEventIndex }
+    var cupPoints: [ControllerID: Int] { series.cup?.cupPoints ?? [:] }
+    private var cupParticipants: [GameParticipant] { series.cup?.cupParticipants ?? [] }
+#if DEBUG
+    @ObservationIgnored private var nextCupIDForTesting: UUID?
+#endif
 
     @ObservationIgnored private let games: [any PartyGame]
     @ObservationIgnored private let menuLayout: HostMenuLayout
     @ObservationIgnored private var sounds: ArcadeSoundPlayer?
     private let records: HostRecords
-    private let cup = HostCupDirector()
+    private var series = MatchSeries()
     private let botDirector = HostBotDirector()
     private var flow = PartyNavigation()
     @ObservationIgnored private let logger = Logger(subsystem: "PartyBox", category: "HostCoordinator")
@@ -222,13 +202,9 @@ final class HostCoordinator {
         }
     }
     var connectedCount: Int { players.filter(\.isConnected).count }
-    private var matchReadyPlayers: [PlayerInfo] {
-        players.filter { player in
-            // A fixture can render a connected player without a welcomed input source.
-            guard player.isConnected, let owner = flow.roster.member(for: player.id),
-                  owner.connectionID != nil else { return false }
-            return player.kind == .human || bots[owner.controllerID]?.player?.id == player.id
-        }
+    private var readyBots: [ControllerID: PlayerID] { bots.compactMapValues { $0.player?.id } }
+    private var matchReadyPlayers: [GameParticipant] {
+        MatchSeries.available(in: flow.roster, readyBots: readyBots)
     }
     var connectedHumanCount: Int {
         players.filter { $0.isConnected && $0.kind == .human }.count
@@ -515,7 +491,7 @@ final class HostCoordinator {
             case .requestLayout: requestLayoutBroadcast()
             case .reconcileBots: requestBotReconciliation()
             case .clearBotDifficulty: botDifficultyChange = nil
-            case .clearCupSelection: cup.clearSelection()
+            case .clearCupSelection: resetCup()
             case .setCupSelection(let selection): cupSetupSelection = selection
             case .toggleCupGame(let index): toggleCupGame(at: index)
             case .startSelectedGame: startSelectedGame()
@@ -530,67 +506,25 @@ final class HostCoordinator {
     }
 
     private func toggleCupGame(at index: Int) {
-        guard cup.toggleGame(at: index, eligibleGames: cupEligibleGames) else { return }
+        guard cupEligibleGames.indices.contains(index), series.toggle(cupEligibleGames[index]) else { return }
         clearReadiness()
         requestLayoutBroadcast()
     }
 
     private func startCup() {
-        guard phase == .cupSetup, selectedCupGameIDs.count == 3,
-              readyCount >= requiredReadyCount else { return }
-        let participants = connectedParticipants(maximum: PartyBoxRuntimeLimits.releasePartySize)
-        guard !participants.isEmpty else { return }
-        cup.begin(participants: participants)
-        guard startCupEvent(at: 0) else {
-            cup.abortFirstEvent()
-            return
-        }
+        guard phase == .cupSetup, readyCount >= requiredReadyCount else { return }
+#if DEBUG
+        let id = nextCupIDForTesting ?? UUID()
+        nextCupIDForTesting = nil
+#else
+        let id = UUID()
+#endif
+        startGame(.firstCupEvent(id))
     }
 
     private func startNextCupEvent() {
-        let nextEventIndex = cupEventIndex + 1
-        guard case .cupStandings = phase, nextEventIndex < selectedCupGameIDs.count else { return }
-        guard startCupEvent(at: nextEventIndex) else { return }
-        cupEventIndex = nextEventIndex
-    }
-
-    @discardableResult
-    private func startCupEvent(at eventIndex: Int) -> Bool {
-        reconcileCupParticipants()
-        guard selectedCupGameIDs.indices.contains(eventIndex),
-              let gameIndex = games.firstIndex(where: { $0.descriptor.id == selectedCupGameIDs[eventIndex] }) else { return false }
-        let readyIDs = Set(matchReadyPlayers.map(\.id))
-        let live = cupParticipants.filter {
-            readyIDs.contains($0.player.id) && livePlayer(for: $0)?.isConnected == true
-        }
-        return startGame(at: gameIndex, participants: live, isCupEvent: true)
-    }
-
-    private func reconcileCupParticipants() {
-        let current = matchReadyPlayers.compactMap { player -> GameParticipant? in
-            guard let controllerID = flow.roster.controllerID(for: player.id) else { return nil }
-            return GameParticipant(player: player, controllerID: controllerID)
-        }
-        cup.reconcileParticipants(current)
-    }
-
-    private func connectedParticipants(maximum: Int) -> [GameParticipant] {
-        let connectedPlayers = matchReadyPlayers
-        let connected = Set(connectedPlayers.map(\.id))
-        let ids = turnOrder.participants(
-            connected: connected,
-            maximum: maximum,
-            including: connectedPlayers.map(\.id)
-        )
-        let playersByID = Dictionary(uniqueKeysWithValues: connectedPlayers.map { ($0.id, $0) })
-        var participants: [GameParticipant] = []
-        participants.reserveCapacity(ids.count)
-        for id in ids {
-            guard let player = playersByID[id],
-                  let controllerID = flow.roster.controllerID(for: id) else { return [] }
-            participants.append(GameParticipant(player: player, controllerID: controllerID))
-        }
-        return participants
+        guard case .cupStandings = phase else { return }
+        startGame(.nextCupEvent)
     }
 
     private func clearReadiness() {
@@ -652,6 +586,7 @@ final class HostCoordinator {
                 }
                 return
             }
+            series.observe(commit)
             for change in commit.changes {
                 if let old = change.previous, old.admissionID != change.current?.admissionID {
                     expire(old)
@@ -659,7 +594,6 @@ final class HostCoordinator {
                 guard let member = change.current else { continue }
                 let player = member.player
                 if change.previous?.admissionID != member.admissionID {
-                    turnOrder.joined(player.id)
                     statusMessage = player.kind == .bot
                         ? "\(player.displayName) is ready"
                         : "\(player.displayName) joined"
@@ -686,7 +620,6 @@ final class HostCoordinator {
     private func expire(_ old: HostMember) {
         let player = old.player
         let controllerID = old.controllerID
-        turnOrder.left(player.id)
         results.expire(controllerID, keeping: flow.roster.admissionID(for: controllerID))
         if votes.removeValue(forKey: player.id) != nil { updateVoteTallies() }
         lastReactionAt.removeValue(forKey: player.id)
@@ -744,54 +677,39 @@ final class HostCoordinator {
     }
 
     private func startSelectedGame() {
-        guard phase.holdsMatch == false, games.indices.contains(menuSelection) else { return }
-        let game = games[menuSelection]
-        let participants = connectedParticipants(maximum: game.descriptor.maximumPlayers)
-        _ = startGame(at: menuSelection, participants: participants, isCupEvent: false)
+        guard games.indices.contains(menuSelection) else { return }
+        startGame(.freePlay(games[menuSelection].descriptor.id))
     }
 
-    static func participantsForStart(
-        _ participants: [GameParticipant],
-        descriptor: GameDescriptor
-    ) -> [GameParticipant]? {
-        let eligible = Array(participants.prefix(descriptor.maximumPlayers))
-        return eligible.count >= descriptor.minimumPlayers ? eligible : nil
-    }
-
-    @discardableResult
-    private func startGame(at gameIndex: Int, participants: [GameParticipant], isCupEvent: Bool) -> Bool {
-        guard phase.holdsMatch == false, games.indices.contains(gameIndex) else { return false }
-        let game = games[gameIndex]
-        guard let participants = Self.participantsForStart(
-            participants,
-            descriptor: game.descriptor
-        ) else { return false }
+    private func startGame(_ request: MatchSeries.Request) {
+        let catalog = games
+        let matchID = UUID()
+        let roster = flow.roster
+        let available = readyBots
+        let candidate = pendingModifier
+        guard !phase.holdsMatch, let match = series.start(
+            request, id: FinishID(scope: lifetime.scope, match: matchID), at: Date(),
+            seed: configuration.seed ?? UInt64.random(in: 1...UInt64.max),
+            games: catalog.map(\.descriptor), roster: roster, readyBots: available,
+            candidate: candidate, modifiers: { catalog[$0].availableModifiers(participantCount: $1) },
+            results: &results
+        ), let gameIndex = catalog.firstIndex(where: { $0.descriptor.id == match.gameID }) else { return }
+        let game = catalog[gameIndex]
         menuSelection = gameIndex
-        let modifier = Self.applicableModifier(
-            isCupEvent ? nil : pendingModifier,
-            for: game,
-            participantCount: participants.count
-        )
         pendingModifier = nil
         botDifficultyChange = nil
         clearReadiness()
-        currentParticipants = participants
-        currentMatchIsCup = isCupEvent
-        let matchID = UUID()
+        currentParticipants = match.participants
         currentMatchID = matchID
         for delivery in controllerDeliveries.values { delivery.cues.removeAll() }
         eliminatedControllers = []
         votes = [:]
         lastVoteAt = [:]
         voteTallies = [:]
-        currentMatchSeed = configuration.seed ?? UInt64.random(in: 1...UInt64.max)
-        reserveMatch(id: matchID, game: game.descriptor, participants: participants, modifier: modifier?.title)
+        currentMatchSeed = match.seed
         host.inputs.neutralize()
         let context = GameSessionContext(
-            participants: participants,
-            inputs: host.inputs,
-            seed: currentMatchSeed,
-            modifierID: modifier?.id
+            participants: match.participants, inputs: host.inputs, seed: match.seed, modifierID: match.modifierID
         )
         currentSession = game.makeSession(context: context) { [weak self] events in
             self?.handleGame(events, matchID: matchID)
@@ -800,7 +718,6 @@ final class HostCoordinator {
         phase = .playing
         statusMessage = "Match in progress"
         requestLayoutBroadcast()
-        return true
     }
 
     private func handleGame(_ batch: [GameEvent], matchID: UUID) {
@@ -851,19 +768,6 @@ final class HostCoordinator {
         }
     }
 
-    private func reserveMatch(
-        id: UUID, game: GameDescriptor, participants: [GameParticipant], modifier: String?
-    ) {
-        let start = MatchStart(
-            id: FinishID(scope: lifetime.scope, match: id),
-            gameID: game.id, title: game.title, startedAt: Date(), modifier: modifier,
-            participants: participants, admissions: admissions(for: participants),
-            cup: currentMatchIsCup ? cup.ledger : nil,
-            eventIndex: selectedCupGameIDs.firstIndex(of: game.id) ?? 0
-        )
-        precondition(results.start(start), "A new match cannot replace a pending result")
-    }
-
     private func admissions(for participants: [GameParticipant]) -> [ControllerID: UUID] {
         participants.reduce(into: [:]) { map, participant in
             map[participant.controllerID] = flow.roster.admissionID(for: participant.controllerID)
@@ -885,8 +789,7 @@ final class HostCoordinator {
             FinishID(scope: scope, match: matchID), outcome: outcome, endedAt: Date(), livePlayers: livePlayers
         ) else { return nil }
 
-        pendingModifier = currentMatchIsCup ? nil : resolveVote(in: games[menuSelection])
-        if let ledger = pending.ledger { cup.ledger = ledger }
+        pendingModifier = pending.ledger == nil ? resolveVote(in: games[menuSelection]) : nil
         phase = .finishing(outcome)
         currentSession = nil
         currentScene = nil
@@ -917,13 +820,10 @@ final class HostCoordinator {
                     _ = delivery(for: player.id, live: live)
                 }
             case .publishMatch(let pending):
-                let ids = pending.participants.filter { livePlayer(for: $0) != nil }.map(\.player.id)
-                let winner = pending.outcome.winner.flatMap { ids.contains($0) ? $0 : nil }
-                turnOrder.rotateAfterMatch(active: ids, winner: winner)
+                series.publish(pending, roster: flow.roster)
                 updateBotDifficulty(
                     after: pending.outcome, participants: pending.participants, gameID: pending.batch.match.gameID
                 )
-                currentMatchIsCup = false
                 if pending.batch.cup == nil {
                     phase = pending.ledger == nil ? .gameOver(pending.outcome) : .cupStandings(pending.outcome)
                     refreshAfterMatch()
@@ -959,11 +859,12 @@ final class HostCoordinator {
     }
 
     private func makeCupStandings() -> [CupStandingRecord] {
-        cup.standings(livePlayers: liveCupPlayers())
+        series.cup?.standings(livePlayers: liveCupPlayers()) ?? []
     }
 
     private func resetCup() {
-        cup.reset()
+        series.resetCup()
+        cupSetupSelection = 0
     }
 
     private func updateBotDifficulty(
@@ -1009,18 +910,6 @@ final class HostCoordinator {
             .filter { counts[$0.id] == maximum }
         guard !tied.isEmpty else { return nil }
         return tied[Int(currentMatchSeed % UInt64(tied.count))]
-    }
-
-    static func applicableModifier(
-        _ candidate: GameModifierDescriptor?,
-        for game: any PartyGame,
-        participantCount: Int
-    ) -> GameModifierDescriptor? {
-        guard let candidate,
-              game.availableModifiers(participantCount: participantCount).contains(where: {
-                  $0.id == candidate.id
-              }) else { return nil }
-        return candidate
     }
 
     private func isEligibleSpectator(_ playerID: PlayerID) -> Bool {
@@ -1432,7 +1321,7 @@ final class HostCoordinator {
         lastReactionAt.removeAll()
         for delivery in controllerDeliveries.values { delivery.task.cancel() }
         controllerDeliveries.removeAll()
-        turnOrder = TurnOrder()
+        series = MatchSeries()
         currentSession = nil
         currentScene = nil
         currentMatchID = nil
@@ -1552,7 +1441,7 @@ final class HostCoordinator {
         botReconciliationOperation?.id
     }
 
-    func setNextCupIDForTesting(_ id: UUID?) { cup.nextIDForTesting = id }
+    func setNextCupIDForTesting(_ id: UUID?) { nextCupIDForTesting = id }
 
     var matchStartForTesting: MatchStart? {
         guard case .playing(let match) = results.progress else { return nil }
@@ -1626,7 +1515,6 @@ final class HostCoordinator {
         }
         let fixturePlayers = scenario == "empty-lobby" ? [] : players
         host.configureFixture(hostName: configuration.hostName ?? "UI Test PartyBox", players: fixturePlayers)
-        fixturePlayers.forEach { turnOrder.joined($0.id) }
         botFillTarget = fixturePlayers.contains(where: { $0.kind == .bot }) ? 1 : 0
         let fixtureParticipants = fixturePlayers.map { player in
             GameParticipant(player: player, controllerID: ControllerID())
@@ -1634,7 +1522,9 @@ final class HostCoordinator {
         let members = fixtureParticipants.map {
             HostMember(player: $0.player, controllerID: $0.controllerID, admissionID: UUID(), connectionID: nil)
         }
-        flow.roster.apply(MembershipCommit(revision: 1, previous: [], members: members))
+        let commit = MembershipCommit(revision: 1, previous: [], members: members)
+        flow.roster.apply(commit)
+        series.observe(commit)
         readyPlayerIDs = Set(fixturePlayers.filter { $0.kind == .human && $0.id != captainID }.prefix(1).map(\.id))
         switch scenario {
         case "menu": phase = .gameMenu
@@ -1666,27 +1556,30 @@ final class HostCoordinator {
             currentScene = currentSession?.scene
             phase = .playing
             if scenario == "cup-final-match" {
-                selectedCupGameIDs = ["pong", "sky-hop", "turbo-loop"]
-                cupParticipants = fixtureParticipants
-                cupEventIndex = selectedCupGameIDs.count - 1
-                cupPoints = Dictionary(uniqueKeysWithValues: fixtureParticipants.map { ($0.controllerID, 0) })
-                cupEventWins = Dictionary(uniqueKeysWithValues: fixtureParticipants.map { ($0.controllerID, 0) })
-                currentMatchIsCup = true
+                let games = ["pong", "sky-hop", "turbo-loop"]
+                let ledger = CupLedger.starting(id: UUID(), games: games, participants: fixtureParticipants)
+                series.installFixture(games: games, ledger: ledger, event: 2)
             }
             if let id = currentMatchID {
-                reserveMatch(id: id, game: games[gameIndex].descriptor, participants: fixtureParticipants, modifier: nil)
+                results.start(MatchStart(
+                    id: FinishID(scope: lifetime.scope, match: id), gameID: gameID,
+                    title: games[gameIndex].descriptor.title, startedAt: Date(), modifier: nil,
+                    participants: fixtureParticipants, admissions: admissions(for: fixtureParticipants),
+                    cup: series.cup, eventIndex: cupEventIndex, seed: configuration.seed ?? 42
+                ))
             }
         case "cup-setup":
-            selectedCupGameIDs = ["pong", "sky-hop"]
+            series.installFixture(games: ["pong", "sky-hop"])
             cupSetupSelection = 2
             phase = .cupSetup
         case "cup-standings":
-            selectedCupGameIDs = ["pong", "sky-hop", "turbo-loop"]
-            cupParticipants = fixtureParticipants
+            let games = ["pong", "sky-hop", "turbo-loop"]
+            var ledger = CupLedger.starting(id: UUID(), games: games, participants: fixtureParticipants)
             for (index, participant) in fixtureParticipants.enumerated() {
-                cupPoints[participant.controllerID] = 8 - index
-                cupEventWins[participant.controllerID] = index == 0 ? 1 : 0
+                ledger.cupPoints[participant.controllerID] = 8 - index
+                ledger.cupEventWins[participant.controllerID] = index == 0 ? 1 : 0
             }
+            series.installFixture(games: games, ledger: ledger)
             phase = .cupStandings(.init(
                 title: "EVENT 1 COMPLETE", subtitle: "Sky Hop complete",
                 winner: fixturePlayers.first?.id,

@@ -36,10 +36,9 @@ struct PartyBoxTests {
         let standings = ids.enumerated().map { index, id in
             GameStanding(playerID: id, rank: index + 1, score: 300 - index)
         }
-        let cup = HostCupDirector()
-        cup.begin(participants: participants)
+        var cup = CupLedger.starting(id: UUID(), games: [], participants: participants)
         cup.cupPoints[participants[0].controllerID] = 5
-        cup.ledger.score(.init(
+        cup.score(.init(
             title: "Event complete", subtitle: "", winner: ids[1],
             playerOutcomes: [
                 .init(playerID: ids[0], outcome: .forfeited),
@@ -51,7 +50,7 @@ struct PartyBoxTests {
         #expect(participants.map { cup.cupPoints[$0.controllerID] } == [5, 8, 6])
         #expect(participants.map { cup.cupEventWins[$0.controllerID] } == [0, 1, 0])
 
-        cup.ledger.score(.init(
+        cup.score(.init(
             title: "Event complete", subtitle: "", winner: nil,
             playerOutcomes: ids.map { .init(playerID: $0, outcome: .forfeited) },
             metrics: [], standings: standings
@@ -60,8 +59,8 @@ struct PartyBoxTests {
         #expect(participants.map { cup.cupEventWins[$0.controllerID] } == [0, 1, 0])
 
         let solo = try #require(participants.first)
-        cup.begin(participants: [solo])
-        cup.ledger.score(.init(
+        cup = CupLedger.starting(id: UUID(), games: [], participants: [solo])
+        cup.score(.init(
             title: "Practice complete", subtitle: "", winner: nil,
             playerOutcomes: [.init(playerID: solo.player.id, outcome: .practice)], metrics: []
         ), participants: [solo])
@@ -78,11 +77,10 @@ struct PartyBoxTests {
             )
         }
         let ids = participants.map(\.player.id)
-        let cup = HostCupDirector()
-        cup.begin(participants: participants)
+        var cup = CupLedger.starting(id: UUID(), games: [], participants: participants)
 
         func score(ranks: [Int], outcomes: [MatchParticipantOutcome], winner: PlayerID?) {
-            cup.ledger.score(.init(
+            cup.score(.init(
                 title: "Event complete", subtitle: "", winner: winner,
                 playerOutcomes: zip(ids, outcomes).map { .init(playerID: $0.0, outcome: $0.1) },
                 metrics: [], standings: zip(ids, ranks).map { .init(playerID: $0.0, rank: $0.1, score: 0) }
@@ -105,10 +103,9 @@ struct PartyBoxTests {
                 controllerID: ControllerID()
             )
         }
-        let cup = HostCupDirector()
-        cup.begin(participants: participants)
+        var cup = CupLedger.starting(id: UUID(), games: [], participants: participants)
         for winner in [nil, bottom, top] as [PlayerID?] {
-            cup.ledger.score(.init(
+            cup.score(.init(
                 title: "Event complete", subtitle: "", winner: winner,
                 playerOutcomes: ids.map { id in
                     .init(playerID: id, outcome: winner.map { $0 == id ? .won : .lost } ?? .draw)
@@ -119,7 +116,7 @@ struct PartyBoxTests {
             ), participants: participants)
         }
 
-        let record = cup.ledger.makeRecord(endedAt: Date(timeIntervalSince1970: 1), livePlayers: [:])
+        let record = cup.makeRecord(endedAt: Date(timeIntervalSince1970: 1), livePlayers: [:])
         #expect(record.champions.map(\.controllerID) == participants.map(\.controllerID))
         #expect(record.champions.map(\.points) == [22, 22])
         #expect(record.champions.map(\.eventWins) == [1, 1])
@@ -2699,10 +2696,10 @@ struct PartyBoxTests {
             return GameParticipant(player: player, controllerID: ControllerID())
         }
 
-        #expect(HostCoordinator.participantsForStart(
+        #expect(MatchSeries.participantsForStart(
             Array(participants.prefix(1)), descriptor: descriptor
         ) == nil)
-        #expect(HostCoordinator.participantsForStart(
+        #expect(MatchSeries.participantsForStart(
             participants, descriptor: descriptor
         ) == Array(participants.prefix(2)))
     }
@@ -2711,10 +2708,10 @@ struct PartyBoxTests {
         let game = try #require(PartyGames.all().first)
         #expect(game.descriptor.id == "pong")
         let fastBall = try #require(game.descriptor.modifiers.first)
-        #expect(HostCoordinator.applicableModifier(fastBall, for: game, participantCount: 4) == fastBall)
-        #expect(HostCoordinator.applicableModifier(fastBall, for: game, participantCount: 8) == fastBall)
+        #expect(MatchSeries.applicableModifier(fastBall, available: game.availableModifiers(participantCount: 4)) == fastBall)
+        #expect(MatchSeries.applicableModifier(fastBall, available: game.availableModifiers(participantCount: 8)) == fastBall)
         let foreign = GameModifierDescriptor(id: "not-a-pong-modifier", title: "NOPE", detail: "")
-        #expect(HostCoordinator.applicableModifier(foreign, for: game, participantCount: 4) == nil)
+        #expect(MatchSeries.applicableModifier(foreign, available: game.availableModifiers(participantCount: 4)) == nil)
     }
 
     @Test func captainCanBuildAThreeEventCupAndScoreTheFirstEvent() async throws {
