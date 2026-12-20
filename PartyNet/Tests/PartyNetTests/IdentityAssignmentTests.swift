@@ -449,6 +449,73 @@ struct IdentityAssignmentTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    func markSwapDuringBotReconnectPublishesOnlyCommittedState(welcomeSucceeds: Bool) async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let gate = NthCallGate(blockedCall: 1)
+            let host = PartyHost(transportFactory: { inputs in
+                HostTransport(inputs: inputs, controlSender: { connection, message in
+                    if case let .welcome(welcome) = message, welcome.player.displayName == "Returning" {
+                        await gate.pauseIfNeeded()
+                        if !welcomeSucceeds { throw CancellationError() }
+                    }
+                    try await connection.send(message)
+                })
+            })
+            let port = try await host.start(hostName: "Reconnect mark swap")
+            let botID = ControllerID()
+            host.registerLocalBot(controllerID: botID)
+            let bot = PartyClient(controllerID: botID, displayName: "Original", preferredMark: .circle)
+            let replacement = PartyClient(controllerID: botID, displayName: "Returning")
+            let human = PartyClient(displayName: "Selector", preferredMark: .star)
+            var reconnect: Task<Void, Never>?
+
+            try await withAsyncCleanup {
+                await bot.connect(host: "127.0.0.1", port: port)
+                await human.connect(host: "127.0.0.1", port: port)
+                try await waitUntil { host.players.count == 2 }
+                let botSeat = try #require(bot.player?.id)
+                let selector = try #require(human.player?.id)
+                let previous = try #require(host.applicationConnectionID(for: botSeat))
+                let updates = host.updates()
+                reconnect = Task { await replacement.connect(host: "127.0.0.1", port: port) }
+                try await waitUntilAsync { await gate.isBlocking }
+
+                try #require(host.updateMark(.circle, for: selector) == .changed)
+                let commits = try await capacityCommits(updates, captain: human)
+                try #require(commits.count == 1)
+                let swap = commits[0]
+                #expect(swap.changes.count == 2)
+                #expect(swap.members.map(\.player.mark) == [.star, .circle])
+                #expect(swap.members.first?.connectionID == previous)
+                #expect(swap.members.first?.player.displayName == "Original")
+                #expect(swap.members.map(\.player) == host.players)
+
+                await gate.open()
+                await reconnect?.value
+                if welcomeSucceeds {
+                    try await waitUntil { host.players.first?.displayName == "Returning" }
+                    let current = try #require(host.applicationConnectionID(for: botSeat))
+                    #expect(current != previous)
+                } else {
+                    try await waitUntil { host.players.first?.isConnected == false }
+                    #expect(host.players.first?.displayName == "Original")
+                    #expect(host.applicationConnectionID(for: botSeat) == nil)
+                }
+                #expect(host.players.map(\.mark) == [.star, .circle])
+            } cleanup: {
+                await gate.open()
+                await reconnect?.value
+                await replacement.stop()
+                await human.stop()
+                await bot.stop()
+                await host.stop()
+            }
+        }
+    }
+
     @Test func pendingHumanDisplacementReservesTheBotsCurrentMark() async throws {
         try await withDependencies {
             $0.continuousClock = ContinuousClock()

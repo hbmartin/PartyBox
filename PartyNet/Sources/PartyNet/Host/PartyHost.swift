@@ -500,7 +500,6 @@ public final class PartyHost {
 
         let fallbackName: String
         let session: PlayerSession
-        let event: HostEvent
         let isNewSession: Bool
         let token: UInt64
         if var existing = sessions[hello.controllerID] {
@@ -513,7 +512,6 @@ public final class PartyHost {
             existing.graceTask?.cancel()
             existing.graceTask = nil
             existing.revision = UUID()
-            existing.displayName = DisplayName.sanitized(hello.displayName, fallback: fallbackName)
             existing.connectionID = connectionID
             existing.isWelcomedConnection = false
             token = UInt64.random(in: UInt64.min...UInt64.max)
@@ -539,8 +537,9 @@ public final class PartyHost {
                 await abandonReconnectHandshake(on: transport, connectionID: connectionID)
                 return
             }
+            // Keep the proposed name out of the live session until the welcome succeeds.
+            existing.displayName = DisplayName.sanitized(hello.displayName, fallback: fallbackName)
             session = existing
-            event = .playerReconnected(info(for: existing, connected: true))
         } else {
             isNewSession = true
             let kind: PlayerKind = registeredLocalBotIDs.contains(hello.controllerID) ? .bot : .human
@@ -579,7 +578,6 @@ public final class PartyHost {
             sessions[hello.controllerID] = created
             connectionOwners[connectionID] = hello.controllerID
             session = created
-            event = .playerJoined(info(for: created, connected: true))
         }
 
         let player = info(for: session, connected: true)
@@ -620,6 +618,7 @@ public final class PartyHost {
             forKey: hello.controllerID
         )
         commitPendingInitialMarkAssignment(for: hello.controllerID)
+        admitted.displayName = session.displayName
         admitted.isAdmitted = true
         admitted.isWelcomedConnection = true
         sessions[hello.controllerID] = admitted
@@ -631,7 +630,8 @@ public final class PartyHost {
                 controllerID: capacityDisplacement.controllerID
             ))
         }
-        eventHub.yield(event)
+        let committed = info(for: admitted, connected: true)
+        eventHub.yield(isNewSession ? .playerJoined(committed) : .playerReconnected(committed))
         if let capacityDisplacement {
             await disconnectDisplacedBot(capacityDisplacement)
         }
@@ -1108,7 +1108,14 @@ public final class PartyHost {
         for session in sessions.values where session.isAdmitted {
             if session.connectionID != nil, !session.isWelcomedConnection,
                let previous = committedMembers.first(where: { $0.admissionID == session.admissionID }) {
-                next.append(previous)
+                // A mark swap commits independently of the pending welcome. Keep the
+                // last committed identity and connection, but publish both new marks.
+                var player = previous.player
+                player.mark = session.mark
+                next.append(HostMember(
+                    player: player, controllerID: previous.controllerID,
+                    admissionID: previous.admissionID, connectionID: previous.connectionID
+                ))
                 continue
             }
             next.append(HostMember(
@@ -1132,15 +1139,7 @@ public final class PartyHost {
 
     private func refreshPlayers() {
         commitMembership()
-        let refreshedPlayers = sessions.values
-            .filter(\.isAdmitted)
-            .map {
-                info(
-                    for: $0,
-                    connected: $0.connectionID != nil && $0.isWelcomedConnection
-                )
-            }
-            .sorted { $0.id < $1.id }
+        let refreshedPlayers = committedMembers.map(\.player)
         guard refreshedPlayers != players else { return }
         players = refreshedPlayers
         eventHub.yield(.rosterChanged(players))
