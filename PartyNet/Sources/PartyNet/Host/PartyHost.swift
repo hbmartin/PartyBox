@@ -113,7 +113,17 @@ public final class PartyHost {
     private var registeredLocalBotIDs: Set<ControllerID> = []
     private var pendingCapacityDisplacements: [ControllerID: PlayerSession] = [:]
     private var pendingMarkDisplacements: [ControllerID: PendingMarkDisplacement] = [:]
-    private var reservedInitialMarks: Set<PlayerMark> = []
+
+    // A capacity reservation can outlive a mark displacement when the target bot
+    // retires. Its own mark must remain available for rollback until it resolves.
+    private var reservedInitialMarks: Set<PlayerMark> {
+        var marks = Set(pendingCapacityDisplacements.values.map(\.mark))
+        for displacement in pendingMarkDisplacements.values {
+            marks.insert(displacement.previousMark)
+            marks.insert(displacement.replacementMark)
+        }
+        return marks
+    }
     private var lifecycleGeneration: UInt64 = 0
 
     private static let maximumPendingPingResponsesPerConnection = 16
@@ -250,8 +260,10 @@ public final class PartyHost {
         guard port != nil, sessions[controllerID] == nil,
               !registeredLocalBotIDs.contains(controllerID),
               !pendingCapacityDisplacements.values.contains(where: { $0.controllerID == controllerID }),
-              let playerID = lowestAvailablePlayerID() else { return nil }
-        let assignment = assignInitialMark(preferred: preferredMark, kind: .bot, playerID: playerID)
+              let playerID = lowestAvailablePlayerID(),
+              let assignment = assignInitialMark(
+                  preferred: preferredMark, kind: .bot, playerID: playerID
+              ) else { return nil }
         let bot = PlayerSession(
             controllerID: controllerID, playerID: playerID,
             displayName: DisplayName.sanitized(displayName, fallback: "Player \(playerID.rawValue + 1)"),
@@ -279,6 +291,7 @@ public final class PartyHost {
         } else {
             return false
         }
+        discardPendingInitialMarkAssignment(for: controllerID)
         inputs.remove(bot.playerID)
         refreshPlayers()
         eventHub.yield(.playerExpired(info(for: bot, connected: false), controllerID: controllerID))
@@ -464,7 +477,6 @@ public final class PartyHost {
         registeredLocalBotIDs.removeAll()
         pendingCapacityDisplacements.removeAll()
         pendingMarkDisplacements.removeAll()
-        reservedInitialMarks.removeAll()
         committedMembers.removeAll()
         membershipRevision = 0
         players.removeAll()
@@ -596,26 +608,22 @@ public final class PartyHost {
         } else {
             isNewSession = true
             let kind: PlayerKind = registeredLocalBotIDs.contains(hello.controllerID) ? .bot : .human
-            if sessions.count >= PartyNetConstants.maximumControllers, kind == .human {
-                pendingCapacityDisplacements[hello.controllerID] = reserveBotCapacityForHumanAdmission()
-            }
-            guard sessions.count < PartyNetConstants.maximumControllers,
-                  let playerID = lowestAvailablePlayerID() else {
+            let displaced = sessions.count >= PartyNetConstants.maximumControllers && kind == .human
+                ? reserveBotCapacityForHumanAdmission() : nil
+            // Only this admission may use the capacity bot's mark. Publish its
+            // reservation after choosing the mark and before yielding to transport.
+            guard let playerID = lowestAvailablePlayerID(),
+                  let markAssignment = assignInitialMark(
+                      preferred: hello.preferredMark, kind: kind, playerID: playerID
+                  ) else {
+                if let displaced { sessions[displaced.controllerID] = displaced }
                 await transport.respond(to: connectionID, with: .reject(.full))
                 return
             }
+            pendingCapacityDisplacements[hello.controllerID] = displaced
+            pendingMarkDisplacements[hello.controllerID] = markAssignment.displacement
             fallbackName = "Player \(playerID.rawValue + 1)"
             token = UInt64.random(in: UInt64.min...UInt64.max)
-            let markAssignment = assignInitialMark(
-                preferred: hello.preferredMark,
-                kind: kind,
-                playerID: playerID
-            )
-            if let displacement = markAssignment.displacement {
-                pendingMarkDisplacements[hello.controllerID] = displacement
-                reservedInitialMarks.insert(displacement.previousMark)
-                reservedInitialMarks.insert(displacement.replacementMark)
-            }
             let created = PlayerSession(
                 controllerID: hello.controllerID,
                 playerID: playerID,
@@ -727,11 +735,13 @@ public final class PartyHost {
     }
 
     private func reserveBotCapacityForHumanAdmission() -> PlayerSession? {
+        let reserved = reservedInitialMarks
         guard let entry = sessions
             .filter({
                 $0.value.kind == .bot
                     && $0.value.isAdmitted
                     && $0.value.isConnected
+                    && !reserved.contains($0.value.mark)
             })
             .max(by: { $0.value.playerID.rawValue < $1.value.playerID.rawValue }) else {
             return nil
@@ -1088,7 +1098,7 @@ public final class PartyHost {
         preferred: PlayerMark?,
         kind: PlayerKind,
         playerID: PlayerID
-    ) -> InitialMarkAssignment {
+    ) -> InitialMarkAssignment? {
         if let preferred, !reservedInitialMarks.contains(preferred) {
             let holders = sessions.filter { $0.value.mark == preferred }
             if holders.isEmpty {
@@ -1110,11 +1120,8 @@ public final class PartyHost {
             }
         }
 
-        return InitialMarkAssignment(
-            mark: firstAvailableMark(startingAt: playerID)
-                ?? PlayerMark.defaultMark(for: playerID),
-            displacement: nil
-        )
+        guard let mark = firstAvailableMark(startingAt: playerID) else { return nil }
+        return InitialMarkAssignment(mark: mark, displacement: nil)
     }
 
     private func firstAvailableMark(startingAt playerID: PlayerID) -> PlayerMark? {
@@ -1130,8 +1137,6 @@ public final class PartyHost {
         guard let displacement = pendingMarkDisplacements.removeValue(forKey: controllerID) else {
             return
         }
-        reservedInitialMarks.remove(displacement.previousMark)
-        reservedInitialMarks.remove(displacement.replacementMark)
         guard var bot = sessions[displacement.botControllerID],
               bot.mark == displacement.previousMark else { return }
         bot.mark = displacement.replacementMark
@@ -1139,11 +1144,10 @@ public final class PartyHost {
     }
 
     private func discardPendingInitialMarkAssignment(for controllerID: ControllerID) {
-        guard let displacement = pendingMarkDisplacements.removeValue(forKey: controllerID) else {
-            return
+        // Either the arriving human or the bot they would displace can leave.
+        pendingMarkDisplacements = pendingMarkDisplacements.filter {
+            $0.key != controllerID && $0.value.botControllerID != controllerID
         }
-        reservedInitialMarks.remove(displacement.previousMark)
-        reservedInitialMarks.remove(displacement.replacementMark)
     }
 
     private func info(for session: PlayerSession, connected: Bool) -> PlayerInfo {
