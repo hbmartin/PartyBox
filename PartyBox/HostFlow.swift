@@ -3,6 +3,7 @@ import Observation
 import PartyBoxCore
 import PartyGameRuntime
 import PartyNet
+import PartySession
 
 enum HostPhase: Equatable {
     case lobby
@@ -123,10 +124,12 @@ final class HostFlow {
 
     var phase: HostPhase = .lobby
     var menuSelection = 0
-    var captainID: PlayerID?
-    var readyPlayerIDs: Set<PlayerID> = []
-    @ObservationIgnored var humanConnectionOrder: [ControllerID] = []
-    @ObservationIgnored var connectedHumanControllers: Set<ControllerID> = []
+    var roster = SessionRoster()
+    var captainID: PlayerID? { roster.captainID }
+    var readyPlayerIDs: Set<PlayerID> {
+        get { roster.readyPlayerIDs }
+        set { roster.readyPlayerIDs = newValue }
+    }
     @ObservationIgnored private var lastDirectionAt: [PlayerID: ContinuousClock.Instant] = [:]
     @ObservationIgnored private var lastDecisionAt: [PlayerID: ContinuousClock.Instant] = [:]
 
@@ -181,21 +184,6 @@ final class HostFlow {
         guard phase == .playing, isConnected else { return false }
         guard let participant else { return true }
         return eliminatedControllers.contains(participant.controllerID)
-    }
-
-    func updateConnectedHumans(_ controllers: Set<ControllerID>) {
-        guard controllers != connectedHumanControllers else { return }
-        connectedHumanControllers = controllers
-        clearReadiness()
-    }
-
-    @discardableResult
-    func promoteCaptain(connectedByController: [ControllerID: PlayerID]) -> Bool {
-        let promoted = humanConnectionOrder.lazy.compactMap { connectedByController[$0] }.first
-        guard promoted != captainID else { return false }
-        captainID = promoted
-        clearReadiness()
-        return true
     }
 
     func setMenuSelection(_ selection: Int) -> [Intent] {
@@ -366,10 +354,7 @@ final class HostFlow {
     func reset() {
         phase = .lobby
         menuSelection = 0
-        captainID = nil
-        readyPlayerIDs = []
-        humanConnectionOrder = []
-        connectedHumanControllers = []
+        roster = SessionRoster()
         lastDirectionAt = [:]
         lastDecisionAt = [:]
     }

@@ -158,7 +158,7 @@ private struct LobbyView: View {
 
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 18), count: 4), spacing: 18) {
                 ForEach(0..<PartyNetConstants.maximumControllers, id: \.self) { index in
-                    let player = coordinator.host.players.first { $0.id.rawValue == UInt8(index) }
+                    let player = coordinator.players.first { $0.id.rawValue == UInt8(index) }
                     PlayerCard(
                         number: index + 1,
                         player: player,
@@ -175,7 +175,7 @@ private struct LobbyView: View {
                     .accessibilityIdentifier("host.lobby.botStatus")
                 Label("\(coordinator.currentBotDifficulty.title)", systemImage: "gauge.with.dots.needle.50percent")
                     .accessibilityIdentifier("host.lobby.botDifficulty")
-                if let captain = coordinator.host.players.first(where: { $0.id == coordinator.captainID }) {
+                if let captain = coordinator.players.first(where: { $0.id == coordinator.captainID }) {
                     Label("\(captain.mark.glyph) \(captain.displayName) CAPTAIN", systemImage: "crown.fill")
                         .accessibilityIdentifier("host.lobby.captain")
                 }
