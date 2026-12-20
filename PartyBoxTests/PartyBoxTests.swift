@@ -2527,6 +2527,31 @@ struct PartyBoxTests {
         #expect(coordinator.cupRecords.isEmpty)
     }
 
+    @Test func conflictingFinalMatchShowsSavedResultWithoutRotatingOrScoring() async throws {
+        let coordinator = HostCoordinator(configuration: .init(arguments: [
+            "PartyBox", "--ui-testing", "--scenario", "cup-final-match", "--disable-effects",
+        ]))
+        await coordinator.start()
+        let start = try #require(coordinator.matchStartForTesting)
+        let players = start.participants.map(\.player)
+        let originalOrder = coordinator.turnOrder
+        var previous = MatchProgress.playing(start)
+        let finish = previous.finish(
+            start.id, outcome: gameOutcome(for: players, winner: bottom),
+            endedAt: start.startedAt.addingTimeInterval(1), livePlayers: [:]
+        )
+        let saved = try #require(finish?.batch.match)
+        await coordinator.appendHistoryForTesting(saved)
+        await coordinator.finishCurrentMatchForTesting(gameOutcome(for: players, winner: top))
+
+        #expect(coordinator.phase == .history)
+        #expect(coordinator.historyRecords == [saved])
+        #expect(coordinator.historySelection == 0)
+        #expect(coordinator.turnOrder == originalOrder)
+        #expect(coordinator.selectedCupGameIDs.isEmpty)
+        #expect(coordinator.cupRecords.isEmpty)
+    }
+
     @Test(.timeLimit(.minutes(1))) func duplicateCupCompletionScoresTheMatchOnce() async throws {
         let coordinator = HostCoordinator(configuration: .init(arguments: [
             "PartyBox", "--ui-testing", "--scenario", "cup-final-match", "--disable-effects",

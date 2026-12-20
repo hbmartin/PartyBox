@@ -988,6 +988,13 @@ final class HostCoordinator {
                     phase = pending.ledger == nil ? .gameOver(pending.outcome) : .cupStandings(pending.outcome)
                     refreshAfterMatch()
                 }
+            case .matchConflict:
+                resetCup()
+                pendingModifier = nil
+                historySelection = historyRecords.firstIndex { $0.id == receipt.id.match } ?? 0
+                phase = .history
+                statusMessage = "This match already has a different result. Kept the saved result."
+                refreshAfterMatch()
             case .publishCup(let record):
                 phase = .cupComplete(record)
                 let champions = record.champions
@@ -1600,6 +1607,11 @@ final class HostCoordinator {
     }
 
     func setNextCupIDForTesting(_ id: UUID?) { cup.nextIDForTesting = id }
+
+    var matchStartForTesting: MatchStart? {
+        guard case .playing(let match) = results.progress else { return nil }
+        return match
+    }
 
     func finishCurrentMatchForTesting(_ outcome: GameOutcome) async {
         guard let currentMatchID else { return }
