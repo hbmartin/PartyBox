@@ -34,6 +34,17 @@ public final class PartyHost {
         eventHub.stream(onOverflow: onOverflow)
     }
 
+    /// Subscribe before start. A slow subscriber is closed on the first lost update.
+    public nonisolated func updates(
+        onOverflow: @escaping @Sendable () -> Void = {}
+    ) -> AsyncStream<HostUpdate> {
+        updateHub.stream(onOverflow: onOverflow)
+    }
+
+    @ObservationIgnored private var committedMembers: [HostMember] = []
+    @ObservationIgnored private var membershipRevision: UInt64 = 0
+    private nonisolated let updateHub = EventHub<HostUpdate>()
+
     private struct PlayerSession {
         let admissionID = UUID()
         let controllerID: ControllerID
@@ -189,6 +200,7 @@ public final class PartyHost {
                 port = nil
                 errorMessage = error.localizedDescription
                 eventHub.yield(.failure(error.localizedDescription))
+                updateHub.yield(.failure(error.localizedDescription))
             }
             throw error
         }
@@ -368,6 +380,7 @@ public final class PartyHost {
         let message = "The host transport event stream could not keep up."
         errorMessage = message
         eventHub.yield(.failure(message))
+        updateHub.yield(.failure(message))
         await tearDown()
     }
 
@@ -379,6 +392,7 @@ public final class PartyHost {
         lifecycleGeneration &+= 1
         let transport = prepareToStop()
         eventHub.finish()
+        updateHub.finish()
         await transport?.stop()
     }
 
@@ -406,6 +420,8 @@ public final class PartyHost {
         pendingCapacityDisplacements.removeAll()
         pendingMarkDisplacements.removeAll()
         reservedInitialMarks.removeAll()
+        committedMembers.removeAll()
+        membershipRevision = 0
         players.removeAll()
         inputs.removeAll()
         port = nil
@@ -446,6 +462,7 @@ public final class PartyHost {
         case let .failure(message):
             errorMessage = message
             eventHub.yield(.failure(message))
+            updateHub.yield(.failure(message))
         }
     }
 
@@ -483,7 +500,6 @@ public final class PartyHost {
 
         let fallbackName: String
         let session: PlayerSession
-        let event: HostEvent
         let isNewSession: Bool
         let token: UInt64
         if var existing = sessions[hello.controllerID] {
@@ -496,7 +512,6 @@ public final class PartyHost {
             existing.graceTask?.cancel()
             existing.graceTask = nil
             existing.revision = UUID()
-            existing.displayName = DisplayName.sanitized(hello.displayName, fallback: fallbackName)
             existing.connectionID = connectionID
             existing.isWelcomedConnection = false
             token = UInt64.random(in: UInt64.min...UInt64.max)
@@ -522,8 +537,9 @@ public final class PartyHost {
                 await abandonReconnectHandshake(on: transport, connectionID: connectionID)
                 return
             }
+            // Keep the proposed name out of the live session until the welcome succeeds.
+            existing.displayName = DisplayName.sanitized(hello.displayName, fallback: fallbackName)
             session = existing
-            event = .playerReconnected(info(for: existing, connected: true))
         } else {
             isNewSession = true
             let kind: PlayerKind = registeredLocalBotIDs.contains(hello.controllerID) ? .bot : .human
@@ -562,7 +578,6 @@ public final class PartyHost {
             sessions[hello.controllerID] = created
             connectionOwners[connectionID] = hello.controllerID
             session = created
-            event = .playerJoined(info(for: created, connected: true))
         }
 
         let player = info(for: session, connected: true)
@@ -603,6 +618,7 @@ public final class PartyHost {
             forKey: hello.controllerID
         )
         commitPendingInitialMarkAssignment(for: hello.controllerID)
+        admitted.displayName = session.displayName
         admitted.isAdmitted = true
         admitted.isWelcomedConnection = true
         sessions[hello.controllerID] = admitted
@@ -614,7 +630,8 @@ public final class PartyHost {
                 controllerID: capacityDisplacement.controllerID
             ))
         }
-        eventHub.yield(event)
+        let committed = info(for: admitted, connected: true)
+        eventHub.yield(isNewSession ? .playerJoined(committed) : .playerReconnected(committed))
         if let capacityDisplacement {
             await disconnectDisplacedBot(capacityDisplacement)
         }
@@ -761,6 +778,11 @@ public final class PartyHost {
             )
         case let .application(payload):
             guard payload.count <= PartyNetConstants.maximumApplicationPayloadBytes else { return }
+            updateHub.yield(.command(HostCommand(
+                revision: membershipRevision, playerID: session.playerID,
+                controllerID: controllerID, admissionID: session.admissionID,
+                connectionID: connectionID, payload: payload
+            )))
             eventHub.yield(.application(playerID: session.playerID, payload: payload))
         case let .input(frame):
             guard frame.token == session.sessionToken else { return }
@@ -1079,16 +1101,45 @@ public final class PartyHost {
         )
     }
 
-    private func refreshPlayers() {
-        let refreshedPlayers = sessions.values
-            .filter(\.isAdmitted)
-            .map {
-                info(
-                    for: $0,
-                    connected: $0.connectionID != nil && $0.isWelcomedConnection
-                )
+    private func commitMembership() {
+        // During a welcome, unrelated renames or drops can refresh the roster. Keep
+        // the prior owner visible until this reservation commits or rolls back.
+        var next: [HostMember] = []
+        for session in sessions.values where session.isAdmitted {
+            if session.connectionID != nil, !session.isWelcomedConnection,
+               let previous = committedMembers.first(where: { $0.admissionID == session.admissionID }) {
+                // A mark swap commits independently of the pending welcome. Keep the
+                // last committed identity and connection, but publish both new marks.
+                var player = previous.player
+                player.mark = session.mark
+                next.append(HostMember(
+                    player: player, controllerID: previous.controllerID,
+                    admissionID: previous.admissionID, connectionID: previous.connectionID
+                ))
+                continue
             }
-            .sorted { $0.id < $1.id }
+            next.append(HostMember(
+                player: info(for: session, connected: session.isWelcomedConnection),
+                controllerID: session.controllerID, admissionID: session.admissionID,
+                connectionID: session.isWelcomedConnection ? session.connectionID : nil
+            ))
+        }
+        for bot in pendingCapacityDisplacements.values {
+            if let previous = committedMembers.first(where: { $0.admissionID == bot.admissionID }) {
+                next.append(previous)
+            }
+        }
+        next.sort { $0.player.id < $1.player.id }
+        guard next != committedMembers else { return }
+        membershipRevision &+= 1
+        let commit = MembershipCommit(revision: membershipRevision, previous: committedMembers, members: next)
+        committedMembers = next
+        updateHub.yield(.membership(commit))
+    }
+
+    private func refreshPlayers() {
+        commitMembership()
+        let refreshedPlayers = committedMembers.map(\.player)
         guard refreshedPlayers != players else { return }
         players = refreshedPlayers
         eventHub.yield(.rosterChanged(players))

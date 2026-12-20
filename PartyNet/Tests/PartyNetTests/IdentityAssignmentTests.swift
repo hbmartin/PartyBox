@@ -20,6 +20,84 @@ struct IdentityAssignmentTests {
         }
     }
 
+    @Test func committedCommandsSurviveTwoSameRosterReplacements() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let host = PartyHost()
+            let updates = host.updates()
+            let port = try await host.start(hostName: "Ordered changes")
+            let owner = ControllerID()
+            let clients = (0..<3).map { _ in PartyClient(controllerID: owner, displayName: "Same") }
+            let seat = PlayerID(0)
+            try await withAsyncCleanup {
+                var connections: [UUID] = []
+                for (index, client) in clients.enumerated() {
+                    await client.connect(host: "127.0.0.1", port: port)
+                    try await waitUntil {
+                        guard let id = host.applicationConnectionID(for: seat) else { return false }
+                        return !connections.contains(id)
+                    }
+                    connections.append(try #require(host.applicationConnectionID(for: seat)))
+                    // Use an independent subscriber as a receipt barrier. Leave updates unread.
+                    var barrier = host.events.makeAsyncIterator()
+                    let bytes = Data([UInt8(index)])
+                    try #require(await client.sendApplication(bytes))
+                    guard case .application(seat, bytes) = await barrier.next() else {
+                        Issue.record("Missing application receipt")
+                        return
+                    }
+                }
+                let admission = try #require(host.admissionID(for: owner))
+                var stream = updates.makeAsyncIterator()
+                for index in clients.indices {
+                    guard case .membership(let commit) = await stream.next(),
+                          case .command(let command) = await stream.next() else {
+                        Issue.record("A welcome and its accepted command must be adjacent")
+                        return
+                    }
+                    #expect(commit.revision == UInt64(index + 1))
+                    #expect(commit.changes.count == 1)
+                    #expect(commit.members.map(\.player) == host.players)
+                    #expect(commit.members.first?.connectionID == connections[index])
+                    #expect(command == HostCommand(
+                        revision: commit.revision, playerID: seat, controllerID: owner,
+                        admissionID: admission, connectionID: connections[index], payload: Data([UInt8(index)])
+                    ))
+                }
+                #expect(host.updateMark(.star, for: seat) == .changed)
+                await clients[2].interruptConnectionForTesting()
+                try await waitUntil { host.players.first?.isConnected == false }
+                await clients[2].connect(host: "127.0.0.1", port: port)
+                try await waitUntil { host.players.first?.isConnected == true }
+                await clients[2].disconnect()
+                try await waitUntil { host.players.isEmpty }
+                await clients[2].connect(host: "127.0.0.1", port: port)
+                try await waitUntil { host.players.count == 1 }
+                var changes: [MembershipCommit] = []
+                for _ in 0..<5 {
+                    guard case .membership(let value) = await stream.next() else {
+                        Issue.record("Unexpected update")
+                        return
+                    }
+                    changes.append(value)
+                }
+                #expect(changes.map(\.revision) == [4, 5, 6, 7, 8])
+                #expect(changes[0].members.first?.player.mark == .star)
+                #expect(changes[1].members.first?.connectionID == nil)
+                #expect(changes[2].members.first?.admissionID == admission)
+                #expect(changes[2].members.first?.connectionID != connections.last)
+                #expect(changes[3].members.isEmpty)
+                #expect(changes[4].members.first?.admissionID != admission)
+                await host.stop()
+                #expect(await stream.next() == nil)
+            } cleanup: {
+                for client in clients { await client.stop() }
+                await host.stop()
+            }
+        }
+    }
+
     @Test func hostAssignsPlayerColorsFromItsConfiguration() async throws {
         try await withDependencies {
             $0.continuousClock = ContinuousClock()
@@ -117,11 +195,39 @@ struct IdentityAssignmentTests {
         }
     }
 
+    // A command on the same ordered stream marks the end of admission work.
+    // Leave the host running so clients can complete their leave writes during cleanup.
+    private func capacityCommits(
+        _ updates: AsyncStream<HostUpdate>, captain: PartyClient
+    ) async throws -> [MembershipCommit] {
+        let marker = Data("capacity checked".utf8)
+        let sender = captain.controllerID
+        try #require(await captain.sendApplication(marker))
+        return try await withTimeout(.seconds(3), operationName: "waiting for the capacity marker") {
+            var commits: [MembershipCommit] = []
+            for await update in updates {
+                switch update {
+                case .membership(let commit):
+                    commits.append(commit)
+                case .command(let command):
+                    try #require(command.controllerID == sender && command.payload == marker)
+                    return commits
+                case .failure(let reason):
+                    Issue.record("Host failed before capacity marker: \(reason)")
+                    return commits
+                }
+            }
+            Issue.record("Membership stream ended before the capacity marker")
+            return commits
+        }
+    }
+
     @Test func arrivingHumanPreemptsABotWhenTheControllerCapacityIsFull() async throws {
         try await withDependencies {
             $0.continuousClock = ContinuousClock()
         } operation: {
             let host = PartyHost(reconnectGrace: .milliseconds(50))
+            let updates = host.updates()
             let port = try await host.start(hostName: "Bot Capacity Test")
             let captain = PartyClient(displayName: "Captain")
             let newcomer = PartyClient(displayName: "New Human")
@@ -147,6 +253,14 @@ struct IdentityAssignmentTests {
 
                 #expect(host.players.count { $0.kind == .bot } == 6)
                 #expect(newcomer.player?.kind == .human)
+                let welcome = newcomer.player
+                let commits = try await capacityCommits(updates, captain: captain)
+                #expect(commits.count == 9)
+                let replacement = try #require(commits.last)
+                #expect(replacement.changes.count == 1)
+                #expect(replacement.changes.first?.displaced?.controllerID == botIDs.last)
+                #expect(replacement.changes.first?.current?.player == welcome)
+                #expect(replacement.members.count == PartyNetConstants.maximumControllers)
             } cleanup: {
                 await newcomer.stop()
                 await captain.stop()
@@ -172,6 +286,7 @@ struct IdentityAssignmentTests {
                     }
                 )
             })
+            let updates = host.updates()
             let port = try await host.start(hostName: "Bot Capacity Rollback Test")
             let captain = PartyClient(displayName: "Captain")
             let newcomer = PartyClient(displayName: "Rejected Human")
@@ -194,6 +309,10 @@ struct IdentityAssignmentTests {
                 #expect(host.players.count { $0.kind == .bot } == 7)
                 #expect(host.players.count { $0.kind == .human } == 1)
                 #expect(newcomer.player == nil)
+                let restored = host.players
+                let commits = try await capacityCommits(updates, captain: captain)
+                #expect(commits.count == PartyNetConstants.maximumControllers)
+                #expect(commits.last?.members.map(\.player) == restored)
             } cleanup: {
                 await newcomer.stop()
                 await captain.stop()
@@ -327,6 +446,73 @@ struct IdentityAssignmentTests {
             await human.stop()
             await bot.stop()
             await host.stop()
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func markSwapDuringBotReconnectPublishesOnlyCommittedState(welcomeSucceeds: Bool) async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let gate = NthCallGate(blockedCall: 1)
+            let host = PartyHost(transportFactory: { inputs in
+                HostTransport(inputs: inputs, controlSender: { connection, message in
+                    if case let .welcome(welcome) = message, welcome.player.displayName == "Returning" {
+                        await gate.pauseIfNeeded()
+                        if !welcomeSucceeds { throw CancellationError() }
+                    }
+                    try await connection.send(message)
+                })
+            })
+            let port = try await host.start(hostName: "Reconnect mark swap")
+            let botID = ControllerID()
+            host.registerLocalBot(controllerID: botID)
+            let bot = PartyClient(controllerID: botID, displayName: "Original", preferredMark: .circle)
+            let replacement = PartyClient(controllerID: botID, displayName: "Returning")
+            let human = PartyClient(displayName: "Selector", preferredMark: .star)
+            var reconnect: Task<Void, Never>?
+
+            try await withAsyncCleanup {
+                await bot.connect(host: "127.0.0.1", port: port)
+                await human.connect(host: "127.0.0.1", port: port)
+                try await waitUntil { host.players.count == 2 }
+                let botSeat = try #require(bot.player?.id)
+                let selector = try #require(human.player?.id)
+                let previous = try #require(host.applicationConnectionID(for: botSeat))
+                let updates = host.updates()
+                reconnect = Task { await replacement.connect(host: "127.0.0.1", port: port) }
+                try await waitUntilAsync { await gate.isBlocking }
+
+                try #require(host.updateMark(.circle, for: selector) == .changed)
+                let commits = try await capacityCommits(updates, captain: human)
+                try #require(commits.count == 1)
+                let swap = commits[0]
+                #expect(swap.changes.count == 2)
+                #expect(swap.members.map(\.player.mark) == [.star, .circle])
+                #expect(swap.members.first?.connectionID == previous)
+                #expect(swap.members.first?.player.displayName == "Original")
+                #expect(swap.members.map(\.player) == host.players)
+
+                await gate.open()
+                await reconnect?.value
+                if welcomeSucceeds {
+                    try await waitUntil { host.players.first?.displayName == "Returning" }
+                    let current = try #require(host.applicationConnectionID(for: botSeat))
+                    #expect(current != previous)
+                } else {
+                    try await waitUntil { host.players.first?.isConnected == false }
+                    #expect(host.players.first?.displayName == "Original")
+                    #expect(host.applicationConnectionID(for: botSeat) == nil)
+                }
+                #expect(host.players.map(\.mark) == [.star, .circle])
+            } cleanup: {
+                await gate.open()
+                await reconnect?.value
+                await replacement.stop()
+                await human.stop()
+                await bot.stop()
+                await host.stop()
+            }
         }
     }
 
