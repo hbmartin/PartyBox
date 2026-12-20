@@ -9,10 +9,18 @@ enum HostPhase: Equatable {
     case gameMenu
     case cupSetup
     case playing
+    case finishing(GameOutcome)
     case gameOver(GameOutcome)
     case cupStandings(GameOutcome)
     case cupComplete(CupRecord)
     case history
+
+    var holdsMatch: Bool {
+        switch self {
+        case .playing, .finishing: true
+        default: false
+        }
+    }
 }
 
 enum HostInputSource: Equatable {
@@ -258,7 +266,7 @@ final class HostFlow {
             case .back:
                 return [.clearCupSelection] + transition(to: .gameMenu)
             }
-        case .playing:
+        case .playing, .finishing:
             break
         case .gameOver:
             switch action {
@@ -331,7 +339,7 @@ final class HostFlow {
                 isAuthorized = true
             case .lobby, .history, .cupComplete:
                 isAuthorized = player.id == captainID
-            case .playing:
+            case .playing, .finishing:
                 isAuthorized = false
             }
         } else {
