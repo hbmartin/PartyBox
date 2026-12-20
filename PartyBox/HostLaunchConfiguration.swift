@@ -10,6 +10,7 @@ struct HostLaunchConfiguration {
     let seed: UInt64?
     let hostName: String?
     let botCount: Int
+    let botProvider: HostBotDirector.Provider
     let failDiagnosticsExport: Bool
 
     static var current: Self { Self(arguments: ProcessInfo.processInfo.arguments) }
@@ -27,6 +28,9 @@ struct HostLaunchConfiguration {
             max(Int(Self.option("--bot-count", in: arguments) ?? "0") ?? 0, 0),
             PartyNetConstants.maximumControllers
         )
+        // Explicit loopback diagnostics win even if both arguments were supplied.
+        botProvider = arguments.contains("--local-bots") && !arguments.contains("--bot-count")
+            ? .local : .loopback
         failDiagnosticsExport = isUITesting && arguments.contains("--fail-diagnostics-export")
 #else
         isUITesting = false
@@ -37,6 +41,7 @@ struct HostLaunchConfiguration {
         seed = nil
         hostName = nil
         botCount = 0
+        botProvider = .loopback
         failDiagnosticsExport = false
 #endif
     }

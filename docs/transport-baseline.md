@@ -30,3 +30,11 @@ Track the [earlier reports](https://github.com/hbmartin/PartyBox/pull/88) and la
 | Unfinished soak | Open | Capture the last complete stage and process exit or watchdog reason through the default run. |
 
 Keep these separate from the [two policy-clock timeouts](session-baseline.md). Retain the real client experiments even when local input is selected.
+
+## PR 22 decision
+
+**Keep loopback as the default.** Release continues to use real bot clients. Debug `--local-bots` opts in to the in-process provider for lobby fill. Any `--bot-count` argument takes precedence and uses loopback. The on-device comparison is outstanding.
+
+The same macOS test after the provider work produced 57–58 decisions, 57–58 iterations, 5–7 completed sends, 5–8 accepts and 57–59 samples per active seat. All twelve observations progressed with zero send errors. The counters are read on separate actors, so a frame in flight at a window boundary can affect the delta. All 88 host tests passed, including the explicit loopback fixture and a separate seven-local-bot Cup. Both PartyKit configurations passed all 212 tests.
+
+**Stable transport failed independently.** The first seed-42 fault rig run requested eight clients at 60 Hz for 300 seconds with no loss injected. Each client issued 18,000 updates. The host applied 14,424–14,436 frames per seat. Controller 2 entered TCP fallback unexpectedly (exit 1). Median ping was 1.99 ms, p95 was 24.36 ms and maximum was 1,299.97 ms. This establishes neither a cause nor a connection to the earlier zero-send report. Retain the failure across retries. Track the remaining checks separately.

@@ -208,12 +208,12 @@ final class HostCoordinator: DeliveryEndpoint {
         historyFileURL: URL? = nil,
         host suppliedHost: PartyHost? = nil,
         diagnosticsExporter: DiagnosticsExporter? = nil,
-        botProvider: HostBotDirector.Provider = .loopback,
+        botProvider: HostBotDirector.Provider? = nil,
         presentationNow: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock().now }
     ) {
         let configuration = suppliedConfiguration ?? .current
         self.configuration = configuration
-        botDirector = HostBotDirector(provider: botProvider)
+        botDirector = HostBotDirector(provider: botProvider ?? configuration.botProvider)
         host = suppliedHost ?? PartyHost()
         self.presentationNow = presentationNow
         records = HostRecords(
