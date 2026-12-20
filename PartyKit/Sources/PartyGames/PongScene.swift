@@ -1,4 +1,5 @@
 import PartyBoxCore
+import PartyGameRuntime
 import PartyNet
 import SpriteKit
 
@@ -6,6 +7,7 @@ final class PongScene: SKScene {
     private let arenaCenter = CGPoint(x: 960, y: 540)
     private let arenaSize = CGSize(width: 1_000, height: 1_000)
     private let inputStore: InputStore
+    private let localInputs: LocalBotInputs?
     private let playerInfo: [PlayerID: PlayerInfo]
     private let onEvents: ([PongEvent]) -> Void
     private var simulation: PongSimulation
@@ -24,12 +26,14 @@ final class PongScene: SKScene {
         bench: [PlayerID] = [],
         players: [PlayerInfo],
         inputs: InputStore,
+        localInputs: LocalBotInputs? = nil,
         seed: UInt64 = UInt64.random(in: 1...UInt64.max),
         rules: PongRules = PongRules(),
         onEvents: @escaping ([PongEvent]) -> Void
     ) {
         simulation = PongSimulation(assignments: assignments, bench: bench, seed: seed, rules: rules)
         inputStore = inputs
+        self.localInputs = localInputs
         playerInfo = Dictionary(uniqueKeysWithValues: players.map { ($0.id, $0) })
         self.onEvents = onEvents
         super.init(size: CGSize(width: 1_920, height: 1_080))
@@ -44,6 +48,7 @@ final class PongScene: SKScene {
 
     override func update(_ currentTime: TimeInterval) {
         inputStore.forEachFrame { playerID, frame in
+            guard localInputs?.owns(playerID) != true else { return }
 #if DEBUG
             if simulation.edge(for: playerID) != nil { inputStore.recordSampleForTesting(playerID) }
 #endif
@@ -51,6 +56,15 @@ final class PongScene: SKScene {
                 for: playerID,
                 normalizedPosition: Self.paddlePosition(from: frame)
             )
+        }
+
+        if let localInputs {
+            for (playerID, decision) in localInputs.values where simulation.edge(for: playerID) != nil {
+#if DEBUG
+                inputStore.recordSampleForTesting(playerID)
+#endif
+                simulation.setPaddle(for: playerID, normalizedPosition: Double(decision.axisX))
+            }
         }
 
         let delta = previousUpdateTime.map { currentTime - $0 } ?? (1.0 / 60.0)

@@ -227,7 +227,7 @@ final class ArcadeSession<Renderer: ArcadeRenderer>: PartyGameSession {
         self.renderer = renderer
         self.onEvents = onEvents
         playerIDs = context.participants.map(\.player.id)
-        sampler = ArcadeInputSampler(store: context.inputs)
+        sampler = ArcadeInputSampler(store: context.inputs, localInputs: context.localInputs)
         introRemaining = max(0, configuration.introDuration)
         arcadeScene = ArcadeScene(title: configuration.title, players: context.participants.map(\.player))
         renderer.build(in: arcadeScene, simulation: simulation)

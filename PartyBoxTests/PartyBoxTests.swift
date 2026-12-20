@@ -3091,6 +3091,87 @@ struct PartyBoxTests {
         }
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func localFillPlaysRotatesAndReplacesABotBetweenCupEvents() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let coordinator = HostCoordinator(
+                configuration: .init(arguments: ["PartyBox", "--ui-testing", "--disable-effects", "--seed", "42"]),
+                botProvider: .local
+            )
+            let host = coordinator.host
+            let captain = PartyClient(displayName: "Captain")
+            let newcomer = PartyClient(displayName: "Arrival")
+            try await withHostCleanup(coordinator, clients: [newcomer, captain]) {
+                await coordinator.start()
+                let port = try #require(host.port)
+                await captain.connect(host: "127.0.0.1", port: port)
+                let captainID = try #require(captain.player?.id)
+                try await waitUntil { coordinator.captainID == captainID }
+                let fill = try PartyBoxWireCodec.encode(ControllerCommand.lobby(.setBotFillTarget(7)))
+                try #require(await captain.sendApplication(fill))
+                try await waitUntil { coordinator.activeBotCount == 7 }
+                #expect(coordinator.botClientsForTesting.isEmpty)
+                #expect(coordinator.requiredReadyCount == 1)
+                let bots = host.players.filter { $0.kind == .bot }
+                #expect(bots.allSatisfy { host.applicationConnectionID(for: $0.id) == nil })
+
+                coordinator.perform(.select)
+                coordinator.perform(.select)
+                try #require(coordinator.phase == .playing)
+                #expect(coordinator.botParticipantCountForTesting == 7)
+                let scene = try #require(coordinator.currentScene)
+                let seat = try #require(bots.first?.id)
+                let first = try #require(host.controllerID(for: seat))
+                try await waitUntil { coordinator.decisionsForTesting(first) > 0 }
+                scene.update(0)
+                scene.update(1.0 / 60.0)
+                #expect(host.inputs.sampleCountForTesting(seat) == 2)
+                #expect(host.inputs.snapshot()[seat] == nil)
+                #expect(coordinator.botInputFramesSentForTesting == 0)
+                await coordinator.finishCurrentMatchForTesting(gameOutcome(for: host.players, winner: seat))
+                #expect(coordinator.turnOrder.players.first == seat)
+                #expect(coordinator.currentBotDifficulty == .easy)
+
+                coordinator.perform(.back)
+                try selectThreeCupEvents(coordinator)
+                for _ in 0..<coordinator.menuItems.count { coordinator.perform(.down) }
+                coordinator.perform(.select)
+                try #require(coordinator.phase == .playing)
+                await coordinator.finishCurrentMatchForTesting(gameOutcome(for: host.players, winner: captainID))
+                let displaced = try #require(host.controllerID(for: PlayerID(7)))
+                await newcomer.connect(host: "127.0.0.1", port: port)
+                let arriving = try #require(newcomer.player?.id)
+                try await waitUntil { coordinator.connectedHumanCount == 2 && coordinator.activeBotCount == 6 }
+                #expect(host.admissionID(for: displaced) == nil)
+                #expect(coordinator.captainID == captainID)
+                #expect(coordinator.requiredReadyCount == 2)
+                #expect(coordinator.botClientsForTesting.isEmpty)
+                let now = ContinuousClock().now
+                for event in 1..<3 {
+                    coordinator.perform(.select, source: .controller(arriving), now: now.advanced(by: .seconds(event)))
+                    try #require(coordinator.phase == .playing)
+                    #expect(coordinator.botParticipantCountForTesting == 6)
+                    await coordinator.finishCurrentMatchForTesting(gameOutcome(for: host.players, winner: captainID))
+                }
+                guard case .cupComplete(let cup) = coordinator.phase else {
+                    Issue.record("Expected three committed events")
+                    return
+                }
+                #expect(cup.champions.first?.controllerID == captain.controllerID)
+                coordinator.perform(.back)
+                coordinator.perform(.back)
+                let trim = try PartyBoxWireCodec.encode(ControllerCommand.lobby(.setBotFillTarget(0)))
+                try #require(await captain.sendApplication(trim))
+                try await waitUntil { coordinator.activeBotCount == 0 }
+                #expect(coordinator.decisionsForTesting(first) == 0)
+            }
+            #expect(host.players.isEmpty)
+            #expect(host.inputs.snapshot().isEmpty)
+        }
+    }
+
     @Test func releaseBotsFillSafelyAndSendRealInputFrames() async throws {
         try await withDependencies {
             $0.continuousClock = ContinuousClock()

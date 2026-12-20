@@ -211,11 +211,13 @@ final class ArcadeInputSampler {
     }
 
     private let store: InputStore
+    private let localInputs: LocalBotInputs?
     private var heldButtons: [PlayerID: Bool] = [:]
     private var queuedPresses: [PlayerID: Press] = [:]
     private var queuedTurns: [PlayerID: [ArcadeDirection]] = [:]
 
-    init(store: InputStore) {
+    init(store: InputStore, localInputs: LocalBotInputs? = nil) {
+        self.localInputs = localInputs
         self.store = store
     }
 
@@ -242,17 +244,23 @@ final class ArcadeInputSampler {
         let frames = store.snapshot()
         var inputs: [PlayerID: ArcadeInput] = [:]
         for playerID in players {
-            let frame = frames[playerID]
+            let local = localInputs?.owns(playerID) == true
+            let decision = localInputs?.values[playerID]
+            let frame = local ? nil : frames[playerID]
 #if DEBUG
-            if frame != nil { store.recordSampleForTesting(playerID) }
+            if decision != nil || frame != nil { store.recordSampleForTesting(playerID) }
 #endif
-            let held = frame?.buttons.contains(.primary) ?? false
+            if local && decision == nil {
+                queuedPresses[playerID] = nil
+                queuedTurns[playerID] = nil
+            }
+            let held = (decision?.buttons ?? frame?.buttons ?? []).contains(.primary)
             let rising = held && !(heldButtons[playerID] ?? false)
             heldButtons[playerID] = held
             let press = queuedPresses[playerID]
             inputs[playerID] = ArcadeInput(
-                axisX: Double(frame?.axisX ?? 0),
-                axisY: Double(frame?.axisY ?? 0),
+                axisX: Double(decision?.axisX ?? frame?.axisX ?? 0),
+                axisY: Double(decision?.axisY ?? frame?.axisY ?? 0),
                 pressed: rising || press != nil,
                 pressSteering: press?.steering,
                 turns: queuedTurns[playerID] ?? []

@@ -16,20 +16,24 @@ final class HostGameAdapter {
     private(set) var scene: SKScene?
     @ObservationIgnored private(set) var session: (any PartyGameSession)?
     @ObservationIgnored private(set) var match: MatchStart?
+    @ObservationIgnored private(set) var localInputs: LocalBotInputs?
     @ObservationIgnored private var sink: Sink?
     @ObservationIgnored private var buffer: [[GameEvent]] = []
     @ObservationIgnored private var active = false
 
     func attach(
-        _ game: any PartyGame, match start: MatchStart, inputs: InputStore, sink: @escaping Sink
+        _ game: any PartyGame, match start: MatchStart, inputs: InputStore,
+        useLocalBots: Bool = false, sink: @escaping Sink
     ) -> Bool {
         guard match == nil, start.gameID == game.descriptor.id else { return false }
         let id = start.id
         match = start
         self.sink = sink
         inputs.neutralize()
+        localInputs = useLocalBots ? LocalBotInputs(participants: start.participants) : nil
         let context = GameSessionContext(
-            participants: start.participants, inputs: inputs, seed: start.seed, modifierID: start.modifierID
+            participants: start.participants, inputs: inputs, seed: start.seed, modifierID: start.modifierID,
+            localInputs: localInputs
         )
         let newSession = game.makeSession(context: context) { [weak self] batch in
             self?.receive(batch, for: id)
@@ -65,6 +69,7 @@ final class HostGameAdapter {
               match.participants.contains(where: {
                   $0.controllerID == owner.controllerID && $0.player.id == owner.player.id
               }) else { return }
+        localInputs?.retire(owner.player.id)
         session?.forfeit(owner.player.id)
     }
 
@@ -73,6 +78,8 @@ final class HostGameAdapter {
         sink = nil
         match = nil
         buffer.removeAll()
+        localInputs?.stop()
+        localInputs = nil
         scene = nil
         session = nil
     }
