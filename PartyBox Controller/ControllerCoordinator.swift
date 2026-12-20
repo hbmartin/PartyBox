@@ -343,6 +343,10 @@ final class ControllerCoordinator {
         isStarted = true
         await historyQueue.submit { [self] in await loadPersonalHistory(generation: generation) }.value
         guard isStarted, lifecycleGeneration == generation else { return }
+        // Accept results before the bounded presentation stream can drop them or retire.
+        // The receipt handler stays installed across consumer replacements.
+        client.onApplicationReceived = { [weak self] in self?.acceptPersonalResult($0) }
+        startEventTask()
 #if DEBUG
         if let scenario = configuration.scenario {
             applyFixture(scenario: scenario)
@@ -350,9 +354,6 @@ final class ControllerCoordinator {
             updateMotionCapture()
             return
         }
-#endif
-        startEventTask()
-#if DEBUG
         if let hostAddressError = configuration.hostAddressError {
             client.configureFixture(state: .disconnected(hostAddressError.localizedDescription))
             return
@@ -376,6 +377,7 @@ final class ControllerCoordinator {
         }
         isStarted = false
         lifecycleGeneration = nil
+        client.onApplicationReceived = nil
         eventGeneration = nil
         discoveryHelpTask?.cancel()
         discoveryHelpTask = nil
@@ -582,6 +584,18 @@ final class ControllerCoordinator {
 
     private func setIdleTimer(connected: Bool) { UIApplication.shared.isIdleTimerDisabled = connected }
 
+    private func acceptPersonalResult(_ payload: Data) {
+        guard let presentation = try? PartyBoxWireCodec.decode(HostPresentation.self, from: payload) else { return }
+        switch presentation {
+        case .matchCompleted(let record), .matchDrawn(let record):
+            historyQueue.submit { [self] in await savePersonalMatch(record) }
+        case .cupCompleted(let record):
+            historyQueue.submit { [self] in await savePersonalCup(record) }
+        case .roster, .layout, .haptic, .deviceCue:
+            break
+        }
+    }
+
     private func handle(_ event: ClientEvent) {
         guard isStarted else { return }
         switch event {
@@ -598,10 +612,8 @@ final class ControllerCoordinator {
                 updateMotionCapture()
             case .haptic(let pattern): play(pattern)
             case .deviceCue(let cue): show(cue)
-            case .matchCompleted(let record), .matchDrawn(let record):
-                historyQueue.submit { [self] in await savePersonalMatch(record) }
-            case .cupCompleted(let record):
-                historyQueue.submit { [self] in await savePersonalCup(record) }
+            case .matchCompleted, .matchDrawn, .cupCompleted:
+                break // Already accepted in receive order.
             }
         case let .hostsChanged(hosts):
             if hosts.isEmpty {
@@ -947,7 +959,14 @@ final class ControllerCoordinator {
     }
 
     func handleForTesting(_ event: ClientEvent) async {
+        if case .application(let payload) = event { client.onApplicationReceived?(payload) }
         handle(event)
+    }
+
+    func replaceEventConsumerForTesting() -> Task<Void, Never>? {
+        guard let generation = eventGeneration, let retired = eventTask else { return nil }
+        restartEventTaskIfNeeded(generation: generation, cancelConsumer: true)
+        return retired
     }
 
     func drainPersonalHistoryForTesting() async { await historyQueue.drain() }

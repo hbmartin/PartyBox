@@ -808,6 +808,57 @@ struct PartyBox_ControllerTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func replacingBufferedConsumerRetainsResultsButDropsStaleLayouts(clearImmediately: Bool) async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let phone = ControllerCoordinator(configuration: .init(arguments: [
+                "PartyBox Controller", "--ui-testing", "--scenario", "menu", "--disable-effects",
+            ]))
+            await phone.start()
+            let initialLayout = phone.layout
+            let id = phone.client.controllerID
+            func match(at time: TimeInterval, drawn: Bool) -> PersonalMatchRecord {
+                PersonalMatchRecord(record: MatchRecord(
+                    gameID: "pong", gameTitle: "Pong", endedAt: Date(timeIntervalSince1970: time),
+                    durationSeconds: 10, modifierTitle: nil, participants: [
+                        .init(controllerID: id, displayName: "Ada", colorHex: "#32E6FF", outcome: drawn ? .draw : .won),
+                    ], metrics: []
+                ), controllerID: id)
+            }
+            let win = match(at: 10, drawn: false)
+            let draw = match(at: 20, drawn: true)
+            let cup = try #require(PersonalCupRecord(record: CupRecord(
+                endedAt: .distantPast, gameIDs: ["pong"], matchRecordIDs: [win.id],
+                standings: [.init(controllerID: id, displayName: "Ada", colorHex: "#32E6FF",
+                                  kind: .human, rank: 1, points: 8, eventWins: 1)]
+            ), controllerID: id))
+            let results = try [HostPresentation.matchCompleted(win), .matchDrawn(draw), .cupCompleted(cup)]
+                .map { try PartyBoxWireCodec.encode($0) }
+            let layout = try PartyBoxWireCodec.encode(HostPresentation.layout(.historyNavigation))
+
+            // No suspension until the real subscriber is replaced. The old stream is still full of pending events.
+            phone.client.receiveApplicationForTesting(layout)
+            for payload in results { phone.client.receiveApplicationForTesting(payload) }
+            let retired = try #require(phone.replaceEventConsumerForTesting())
+            if clearImmediately { await phone.clearPersonalHistory() }
+            await retired.value
+            await phone.drainPersonalHistoryForTesting()
+            #expect(phone.layout == initialLayout)
+            #expect(phone.personalHistory == (clearImmediately ? [] : [draw, win]))
+            #expect(phone.personalCupHistory == (clearImmediately ? [] : [cup]))
+
+            for payload in results { phone.client.receiveApplicationForTesting(payload) }
+            phone.client.receiveApplicationForTesting(layout)
+            try await waitUntil { phone.layout == .historyNavigation }
+            await phone.drainPersonalHistoryForTesting()
+            #expect(phone.personalHistory == (clearImmediately ? [] : [draw, win]))
+            #expect(phone.personalCupHistory == (clearImmediately ? [] : [cup]))
+            await phone.stop()
+        }
+    }
+
     @Test func controllerKeepsClearedMatchesAndCupsOutOfHistoryAfterRelaunch() async throws {
         try await withDependencies {
             $0.continuousClock = ContinuousClock()
