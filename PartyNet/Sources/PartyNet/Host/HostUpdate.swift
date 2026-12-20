@@ -7,12 +7,14 @@ public struct HostMember: Equatable, Sendable {
     public let controllerID: ControllerID
     public let admissionID: UUID
     public let connectionID: UUID?
+    public let isLocal: Bool
 
-    public init(player: PlayerInfo, controllerID: ControllerID, admissionID: UUID, connectionID: UUID?) {
+    public init(player: PlayerInfo, controllerID: ControllerID, admissionID: UUID, connectionID: UUID?, isLocal: Bool = false) {
         self.player = player
         self.controllerID = controllerID
         self.admissionID = admissionID
         self.connectionID = connectionID
+        self.isLocal = isLocal
     }
 }
 

@@ -20,6 +20,147 @@ struct IdentityAssignmentTests {
         }
     }
 
+    @Test(arguments: [true, false], [true, false])
+    func retiringDisplacedLocalBotPreservesMarkUniqueness(
+        fullRoom: Bool, welcomeSucceeds: Bool
+    ) async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let gate = NthCallGate(blockedCall: 1)
+            let host = PartyHost(transportFactory: { inputs in
+                HostTransport(inputs: inputs, controlSender: { connection, message in
+                    if case .welcome = message {
+                        await gate.pauseIfNeeded()
+                        if !welcomeSucceeds { throw CancellationError() }
+                    }
+                    try await connection.send(message)
+                })
+            })
+            let port = try await host.start(hostName: "Local mark retirement")
+            let ids = (0..<(fullRoom ? 8 : 7)).map { _ in ControllerID() }
+            let human = PartyClient(displayName: "Captain", preferredMark: .circle)
+            let replacement = ControllerID()
+            var joining: Task<Void, Never>?
+
+            try await withAsyncCleanup {
+                for (index, id) in ids.enumerated() {
+                    let seat = host.admitLocalBot(controllerID: id, displayName: "Bot")
+                    try #require(seat == PlayerID(UInt8(index)))
+                }
+                joining = Task { await human.connect(host: "127.0.0.1", port: port) }
+                try await waitUntilAsync { await gate.isBlocking }
+
+                try #require(host.removeLocalBot(controllerID: ids[0]))
+                let refill = host.admitLocalBot(controllerID: replacement, displayName: "Refill")
+                if fullRoom {
+                    // The last mark belongs to a bot that must be restorable on rollback.
+                    #expect(refill == nil)
+                } else {
+                    #expect(refill == PlayerID(0))
+                    #expect(host.players.first?.mark == .ring)
+                }
+                #expect(host.admitLocalBot(controllerID: ControllerID(), displayName: "Extra") == nil)
+
+                await gate.open()
+                await joining?.value
+                if welcomeSucceeds {
+                    try await waitUntil { host.controllerID(for: PlayerID(7)) == human.controllerID }
+                } else {
+                    #expect(human.player == nil)
+                }
+                if fullRoom {
+                    let owner = welcomeSucceeds ? human.controllerID : ids[7]
+                    try await waitUntil { host.controllerID(for: PlayerID(7)) == owner }
+                    let retry = host.admitLocalBot(controllerID: replacement, displayName: "Refill")
+                    #expect(retry == PlayerID(0))
+                } else if !welcomeSucceeds {
+                    let fallback = ControllerID()
+                    try await waitUntil {
+                        host.admissionID(for: fallback) != nil
+                            || host.admitLocalBot(controllerID: fallback, displayName: "Fallback") != nil
+                    }
+                    #expect(host.controllerID(for: PlayerID(7)) == fallback)
+                }
+                #expect(host.controllerID(for: PlayerID(0)) == replacement)
+                let restored = fullRoom && !welcomeSucceeds
+                #expect(host.players.first?.mark == (restored ? .circle : .ring))
+                #expect(host.players.last?.mark == (restored ? .ring : .circle))
+                #expect(Set(host.players.map(\.mark)).count == 8)
+                #expect(Set(host.players.map(\.id)).count == 8)
+            } cleanup: {
+                await gate.open()
+                await joining?.value
+                await human.stop()
+                await host.stop()
+            }
+        }
+    }
+
+    @Test func localSeatsShareCapacityAndRollbackWithoutTransport() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let failure = WelcomeFailure(failingWelcome: 1)
+            let host = PartyHost(transportFactory: { inputs in
+                HostTransport(inputs: inputs, controlSender: { connection, message in
+                    if case .welcome = message, await failure.shouldFail() { throw CancellationError() }
+                    try await connection.send(message)
+                })
+            })
+            let ids = (0..<8).map { _ in ControllerID() }
+            let rejected = PartyClient(displayName: "Aborted")
+            let admitted = PartyClient(displayName: "Captain", preferredMark: .circle)
+            let updates = host.updates()
+            let port = try await host.start(hostName: "Mixed capacity")
+            try await withAsyncCleanup {
+                for (index, id) in ids.enumerated() {
+                    let seat = host.admitLocalBot(controllerID: id, displayName: "  ", preferredMark: .circle)
+                    #expect(seat == PlayerID(UInt8(index)))
+                    #expect(host.applicationConnectionID(for: PlayerID(UInt8(index))) == nil)
+                }
+                let before = host.players
+                #expect(before.allSatisfy { $0.kind == .bot && $0.isConnected })
+                #expect(before.first?.displayName == "Player 1")
+                #expect(Set(before.map(\.mark)).count == 8)
+                #expect(host.admitLocalBot(controllerID: ControllerID(), displayName: "Extra") == nil)
+                let original = try #require(host.admissionID(for: ids[7]))
+                await rejected.connect(host: "127.0.0.1", port: port)
+                try await waitUntil { host.admissionID(for: ids[7]) == original }
+                #expect(rejected.player == nil)
+                #expect(host.players == before)
+
+                await admitted.connect(host: "127.0.0.1", port: port)
+                try await waitUntil { host.controllerID(for: PlayerID(7)) == admitted.controllerID }
+                #expect(host.players.last?.mark == .circle)
+                #expect(Set(host.players.map(\.mark)).count == 8)
+                #expect(Set(host.players.map(\.id)).count == 8)
+                #expect(host.admissionID(for: ids[7]) == nil)
+                #expect(!host.removeLocalBot(controllerID: admitted.controllerID))
+                #expect(!host.removeLocalBot(controllerID: ids[7]))
+                #expect(host.removeLocalBot(controllerID: ids[2]))
+                #expect(host.admitLocalBot(controllerID: ids[2], displayName: "Again") == PlayerID(2))
+                let commits = try await capacityCommits(updates, captain: admitted)
+                await admitted.stop()
+                await host.stop()
+                #expect(host.players.isEmpty)
+                #expect(ids.allSatisfy { host.admissionID(for: $0) == nil })
+                #expect(host.admitLocalBot(controllerID: ids[0], displayName: "Late") == nil)
+                try #require(commits.count == 11)
+                #expect(commits[7].members.allSatisfy { $0.isLocal && $0.connectionID == nil })
+                let swap = commits[8]
+                #expect(swap.changes.compactMap(\.displaced).map(\.admissionID) == [original])
+                #expect(swap.members.last?.isLocal == false)
+                #expect(swap.members.last?.connectionID != nil)
+                #expect(commits[10].members[2].admissionID != commits[7].members[2].admissionID)
+            } cleanup: {
+                await rejected.stop()
+                await admitted.stop()
+                await host.stop()
+            }
+        }
+    }
+
     @Test func committedCommandsSurviveTwoSameRosterReplacements() async throws {
         try await withDependencies {
             $0.continuousClock = ContinuousClock()
