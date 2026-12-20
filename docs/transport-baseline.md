@@ -37,4 +37,15 @@ Keep these separate from the [two policy-clock timeouts](session-baseline.md). R
 
 The same macOS test after the provider work produced 57–58 decisions, 57–58 iterations, 5–7 completed sends, 5–8 accepts and 57–59 samples per active seat. All twelve observations progressed with zero send errors. The counters are read on separate actors, so a frame in flight at a window boundary can affect the delta. All 88 host tests passed, including the explicit loopback fixture and a separate seven-local-bot Cup. Both PartyKit configurations passed all 212 tests.
 
-**Stable transport failed independently.** The first seed-42 fault rig run requested eight clients at 60 Hz for 300 seconds with no loss injected. Each client issued 18,000 updates. The host applied 14,424–14,436 frames per seat. Controller 2 entered TCP fallback unexpectedly (exit 1). Median ping was 1.99 ms, p95 was 24.36 ms and maximum was 1,299.97 ms. This establishes neither a cause nor a connection to the earlier zero-send report. Retain the failure across retries. Track the remaining checks separately.
+**Stable transport failed independently.** The first seed-42 fault rig run requested eight clients at 60 Hz for 300 seconds with no loss injected. Each client issued 18,000 updates. The host applied 14,424–14,436 frames per seat. Controller 2 entered TCP fallback unexpectedly (exit 1). Median ping was 1.99 ms, p95 was 24.36 ms and maximum was 1,299.97 ms. This establishes neither a cause nor a connection to the earlier zero-send report. Retain the failure across retries. The [coverage map](session-coverage.md) tracks the full verification attempts.
+
+A fresh rig with seed 42 ran the remaining scenarios separately. Each phase used eight clients at 60 Hz. The three fault phases ran for 30 seconds each. The stable retry ran for the original 300 seconds after a reset.
+
+| Phase | TCP sends per controller | Frames applied per controller | Result |
+|---|---|---|---|
+| 100% UDP loss | 766–768 | 766–768 | Expected fallback |
+| UDP restored | 0 | 1,492–1,496 | UDP restored |
+| 15% loss, 12 ms delay, 7 ms jitter, reorder window 2 | 0 | 629–649 | Passed the impairment checks |
+| Stable retry | 0 | 15,568–15,580 | Passed, maximum ping 102.38 ms |
+
+`TCPCutReconnectsToSameHostInstance` and `upstreamRestartReturnsExistingControllerToPicker` each ran and passed. A separate six-test fault proxy selection also passed, including `completeUDPLossFallsBackThenRecoversFromProbes` on a continuous connection and repeated eight-controller waves. The load client makes a new wave for each phase. These measurements cover the transport portion of `scripts/verify.sh soak` only. The earlier fallback failure and the four open signatures still need independent explanations.

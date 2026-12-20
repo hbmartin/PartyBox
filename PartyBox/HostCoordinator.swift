@@ -1283,7 +1283,7 @@ final class HostCoordinator: DeliveryEndpoint {
             menuSelection = gameIndex
             if scenario == "cup-final-match" {
                 let games = ["pong", "sky-hop", "turbo-loop"]
-                let ledger = CupLedger.starting(id: UUID(), games: games, participants: fixtureParticipants)
+                let ledger = CupLedger(id: UUID(), games: games, participants: fixtureParticipants)
                 series.installFixture(games: games, ledger: ledger, event: 2)
             }
             let match = MatchStart(
@@ -1302,11 +1302,13 @@ final class HostCoordinator: DeliveryEndpoint {
             phase = .cupSetup
         case "cup-standings":
             let games = ["pong", "sky-hop", "turbo-loop"]
-            var ledger = CupLedger.starting(id: UUID(), games: games, participants: fixtureParticipants)
-            for (index, participant) in fixtureParticipants.enumerated() {
-                ledger.cupPoints[participant.controllerID] = 8 - index
-                ledger.cupEventWins[participant.controllerID] = index == 0 ? 1 : 0
-            }
+            let ledger = CupLedger(
+                id: UUID(), games: games, participants: fixtureParticipants,
+                points: Dictionary(uniqueKeysWithValues: fixtureParticipants.enumerated().map {
+                    ($0.element.controllerID, 8 - $0.offset)
+                }),
+                wins: Dictionary(uniqueKeysWithValues: fixtureParticipants.prefix(1).map { ($0.controllerID, 1) })
+            )
             series.installFixture(games: games, ledger: ledger)
             phase = .cupStandings(.init(
                 title: "EVENT 1 COMPLETE", subtitle: "Sky Hop complete",

@@ -92,7 +92,7 @@ public struct MatchSeries: Equatable, Sendable {
                   Set(selection).isSubset(of: Set(games.filter(\.isCupEligible).map(\.id))) else { return nil }
             index = 0
             gameID = selection[index]
-            ledger = CupLedger.starting(id: cupID, games: selection, participants: ordered)
+            ledger = CupLedger(id: cupID, games: selection, participants: ordered)
         case .nextCupEvent:
             index = cupEventIndex + 1
             guard selection.indices.contains(index), ledger?.cupMatchRecordIDs.count == index else { return nil }
@@ -138,11 +138,4 @@ public struct MatchSeries: Equatable, Sendable {
         cupEventIndex = event
     }
 #endif
-}
-
-extension CupLedger {
-    public static func starting(id: UUID, games: [String], participants: [GameParticipant]) -> Self {
-        let zeros = Dictionary(uniqueKeysWithValues: participants.map { ($0.controllerID, 0) })
-        return Self(id: id, games: games, participants: participants, points: zeros, wins: zeros)
-    }
 }

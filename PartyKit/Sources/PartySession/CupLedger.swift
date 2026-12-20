@@ -5,11 +5,11 @@ import PartyNet
 /// Standings follow controllers even when their player slots change between events.
 public struct CupLedger: Equatable, Sendable {
     public let id: UUID
-    public var selectedCupGameIDs: [String]
-    public var cupParticipants: [GameParticipant]
-    public var cupPoints: [ControllerID: Int]
-    public var cupEventWins: [ControllerID: Int]
-    public var cupMatchRecordIDs: [UUID]
+    public let selectedCupGameIDs: [String]
+    public private(set) var cupParticipants: [GameParticipant]
+    public private(set) var cupPoints: [ControllerID: Int]
+    public private(set) var cupEventWins: [ControllerID: Int]
+    public internal(set) var cupMatchRecordIDs: [UUID]
 
     public init(
         id: UUID, games: [String], participants: [GameParticipant],
@@ -18,8 +18,9 @@ public struct CupLedger: Equatable, Sendable {
         self.id = id
         selectedCupGameIDs = games
         cupParticipants = participants
-        cupPoints = points
-        cupEventWins = wins
+        let zeros = Dictionary(uniqueKeysWithValues: participants.map { ($0.controllerID, 0) })
+        cupPoints = zeros.merging(points) { _, value in value }
+        cupEventWins = zeros.merging(wins) { _, value in value }
         cupMatchRecordIDs = matches
     }
 
