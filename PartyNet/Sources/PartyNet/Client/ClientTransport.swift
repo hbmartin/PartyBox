@@ -111,6 +111,9 @@ actor ClientTransport {
   }
 
   private struct Session: Sendable {
+#if DEBUG
+    var progress = InputSendProgress()
+#endif
     let id: UUID
     let tcp: ClientControlConnection
     let udp: NetworkConnection<UDP>
@@ -147,6 +150,9 @@ actor ClientTransport {
   private(set) var browserGeneration: UUID?
   private var receiveTasks: [UUID: Task<Void, Never>] = [:]
   private var sessions: [UUID: Session] = [:]
+#if DEBUG
+  func progress(for connectionID: UUID) -> InputSendProgress? { sessions[connectionID]?.progress }
+#endif
   private var pendingHandshakes: [UUID: PendingHandshake] = [:]
   private var leaveTasks: [UUID: Task<Void, Never>] = [:]
 
@@ -467,6 +473,9 @@ actor ClientTransport {
   }
 
   private func runInputIteration(connectionID: UUID) async -> Bool {
+#if DEBUG
+    sessions[connectionID]?.progress.iterations &+= 1
+#endif
     guard let session = sessions[connectionID] else { return false }
     let now = clock.now
     let acknowledgmentIsFresh =
@@ -514,6 +523,9 @@ actor ClientTransport {
   private func sendUDPInput(connectionID: UUID, now: AnyClock<Duration>.Instant) async {
     guard var session = sessions[connectionID] else { return }
     let frame = makeInputFrame(from: session)
+#if DEBUG
+    session.progress.attempts &+= 1
+#endif
     // Record the sequence before suspending in `send`. On loopback, the acknowledgment can
     // otherwise reenter this actor before the sequence has advanced and be rejected as unsent.
     session.sequence &+= 1
@@ -522,11 +534,17 @@ actor ClientTransport {
     do {
       try await session.udp.send(frame.encode())
       guard var latest = sessions[connectionID] else { return }
+#if DEBUG
+      latest.progress.completed &+= 1
+#endif
       latest.lastUDPSent = session.desired
       latest.lastUDPSentAt = now
       sessions[connectionID] = latest
       eventHub.yield(.inputSent(connectionID: connectionID, transport: .udp))
     } catch {
+#if DEBUG
+      sessions[connectionID]?.progress.errors &+= 1
+#endif
       // A datagram path can fail independently. The acknowledgment deadline drives fallback.
     }
   }
@@ -534,6 +552,9 @@ actor ClientTransport {
   private func sendTCPInput(connectionID: UUID, now: AnyClock<Duration>.Instant) async -> Bool {
     guard var session = sessions[connectionID] else { return false }
     let frame = makeInputFrame(from: session)
+#if DEBUG
+    session.progress.attempts &+= 1
+#endif
     session.sequence &+= 1
     sessions[connectionID] = session
     do {
@@ -543,11 +564,17 @@ actor ClientTransport {
         operation: "sending controller input over TCP"
       )
       guard var latest = sessions[connectionID] else { return true }
+#if DEBUG
+      latest.progress.completed &+= 1
+#endif
       latest.lastTCPSentAt = now
       sessions[connectionID] = latest
       eventHub.yield(.inputSent(connectionID: connectionID, transport: .tcp))
       return true
     } catch {
+#if DEBUG
+      sessions[connectionID]?.progress.errors &+= 1
+#endif
       return handleControlWriteFailure(error, connectionID: connectionID)
     }
   }
@@ -684,3 +711,13 @@ actor ClientTransport {
     eventHub.simulateOverflowForTesting()
   }
 }
+
+#if DEBUG
+/// Per-connection progress for loopback tests. Excludes names, endpoints and input contents.
+public struct InputSendProgress: Equatable, Sendable {
+  public internal(set) var iterations: UInt64 = 0
+  public internal(set) var attempts: UInt64 = 0
+  public internal(set) var completed: UInt64 = 0
+  public internal(set) var errors: UInt64 = 0
+}
+#endif

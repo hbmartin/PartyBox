@@ -44,6 +44,9 @@ final class PongScene: SKScene {
 
     override func update(_ currentTime: TimeInterval) {
         inputStore.forEachFrame { playerID, frame in
+#if DEBUG
+            if simulation.edge(for: playerID) != nil { inputStore.recordSampleForTesting(playerID) }
+#endif
             simulation.setPaddle(
                 for: playerID,
                 normalizedPosition: Self.paddlePosition(from: frame)

@@ -14,6 +14,9 @@ final class HostBotDirector {
         case cancelled
     }
 
+#if DEBUG
+    @ObservationIgnored var decisionCounts: [ControllerID: UInt64] = [:]
+#endif
     var botFillTarget = 0
     var botDifficultyChange: String?
     @ObservationIgnored var needsReconciliation = false
@@ -126,6 +129,9 @@ final class HostBotDirector {
                       difficulty: difficulty,
                       deltaTime: .seconds(deltaTime)
                   ) else { continue }
+#if DEBUG
+            decisionCounts[bot.controllerID, default: 0] &+= 1
+#endif
             bot.setInput(axisX: input.axisX, axisY: input.axisY, buttons: input.buttons)
         }
     }
@@ -151,6 +157,9 @@ final class HostBotDirector {
     func takeBotsForShutdown() -> [PartyClient] {
         let clients = Array(bots.values)
         bots.removeAll()
+#if DEBUG
+        decisionCounts.removeAll()
+#endif
         needsReconciliation = false
         return clients
     }

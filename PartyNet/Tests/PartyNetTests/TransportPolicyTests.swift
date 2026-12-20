@@ -12,31 +12,30 @@ import Testing
   .timeLimit(.minutes(1))
 )
 struct TransportPolicyTests {
-  @Test func pingDeadlineTracksOldestUnansweredPing() async {
-    let clock = TestClock()
-    let erasedClock = AnyClock(clock)
+  @Test func pingDeadlineTracksOldestUnansweredPing() {
+    var now = AnyClock(ContinuousClock()).now
     var watchdog = PingWatchdog()
 
-    watchdog.record(nonce: 1, sentAt: erasedClock.now)
-    await clock.advance(by: .seconds(2))
-    watchdog.record(nonce: 2, sentAt: erasedClock.now)
-    await clock.advance(by: .seconds(2))
-    watchdog.record(nonce: 3, sentAt: erasedClock.now)
+    watchdog.record(nonce: 1, sentAt: now)
+    now = now.advanced(by: .seconds(2))
+    watchdog.record(nonce: 2, sentAt: now)
+    now = now.advanced(by: .seconds(2))
+    watchdog.record(nonce: 3, sentAt: now)
 
-    #expect(!watchdog.hasTimedOut(at: erasedClock.now, after: .seconds(6)))
-    await clock.advance(by: .seconds(2))
-    #expect(watchdog.hasTimedOut(at: erasedClock.now, after: .seconds(6)))
+    #expect(!watchdog.hasTimedOut(at: now, after: .seconds(6)))
+    now = now.advanced(by: .seconds(2))
+    #expect(watchdog.hasTimedOut(at: now, after: .seconds(6)))
 
     let acknowledgedOutstandingPing = watchdog.acknowledge(nonce: 2)
     #expect(acknowledgedOutstandingPing)
     #expect(watchdog.outstandingNonces == [3])
     #expect(watchdog.oldestUnansweredAt != nil)
 
-    watchdog.record(nonce: 4, sentAt: erasedClock.now)
+    watchdog.record(nonce: 4, sentAt: now)
     let acknowledgedStalePing = watchdog.acknowledge(nonce: 2)
     #expect(!acknowledgedStalePing)
-    await clock.advance(by: .seconds(4))
-    #expect(watchdog.hasTimedOut(at: erasedClock.now, after: .seconds(6)))
+    now = now.advanced(by: .seconds(4))
+    #expect(watchdog.hasTimedOut(at: now, after: .seconds(6)))
 
     let acknowledgedNextPing = watchdog.acknowledge(nonce: 3)
     #expect(acknowledgedNextPing)
