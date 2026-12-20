@@ -41,23 +41,14 @@ delete_owned_simulator() {
     xcrun simctl delete "$1"
 }
 
-cleanup() {
-    local status=$?
+teardown_verification() {
     if [[ -n "$FAULT_PID" ]] && kill -0 "$FAULT_PID" 2>/dev/null; then
         kill "$FAULT_PID" 2>/dev/null || true
         wait "$FAULT_PID" 2>/dev/null || true
     fi
     delete_owned_simulator "$IOS_UDID" >/dev/null 2>&1 || true
     delete_owned_simulator "$TVOS_UDID" >/dev/null 2>&1 || true
-    if [[ -n ${REPORT:-} ]]; then
-        finish_report "$status"
-        echo "Verification report: $REPORT" >&2
-    fi
-    exit "$status"
 }
-trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 usage() {
     echo "usage: scripts/verify.sh [normal|asan|tsan|soak|all]"
@@ -70,6 +61,7 @@ esac
 
 # shellcheck source=/dev/null
 source "$ROOT_DIR/scripts/verification-report.sh"
+install_verification_traps
 initialize_report
 readonly ARTIFACT_DIR
 
@@ -172,13 +164,12 @@ normal() {
         -resultBundlePath "$ARTIFACT_DIR/tvos-normal.xcresult" test
     # Xcode's project test-plan picker does not expose test targets from the
     # local Swift package. Run its generated package scheme on tvOS explicitly.
-    (
-        cd "$ROOT_DIR/PartyKit"
-        run_xcode tvos-partygames -scheme PartyKit-Package \
-            -destination "$TVOS_DESTINATION" \
-            -only-testing:PartyGamesTests -only-testing:PartySessionTests \
-            -resultBundlePath "$ARTIFACT_DIR/tvos-partygames.xcresult" test
-    )
+    pushd "$ROOT_DIR/PartyKit" >/dev/null
+    run_xcode tvos-partygames -scheme PartyKit-Package \
+        -destination "$TVOS_DESTINATION" \
+        -only-testing:PartyGamesTests -only-testing:PartySessionTests \
+        -resultBundlePath "$ARTIFACT_DIR/tvos-partygames.xcresult" test
+    popd >/dev/null
     if [[ -n $TVOS_UDID ]]; then
         delete_owned_simulator "$TVOS_UDID"
         TVOS_UDID=""

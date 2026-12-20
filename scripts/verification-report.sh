@@ -1,15 +1,34 @@
 #!/bin/bash
 # Sourced by verify.sh. Commands and logs are local artifacts, never uploaded automatically.
 
+install_verification_traps() {
+    trap 'finalize_verification "$?"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 131' QUIT
+    trap 'exit 143' TERM
+}
+
+finalize_verification() {
+    trap '' HUP INT QUIT TERM
+    local status=$1
+    if [[ -n ${REPORT:-} ]]; then
+        finish_report "$status" || echo "Could not finalize $REPORT" >&2
+        echo "Verification report: $REPORT" >&2
+    fi
+    teardown_verification
+    exit "$status"
+}
+
 initialize_report() {
+    ACTIVE_STAGE=""
     REPORT_ROOT="$ARTIFACT_DIR"
     # Keep the original run (including its xcresults) intact when a directory is reused.
     if [[ -e "$REPORT_ROOT/stages.tsv" ]]; then
         ARTIFACT_DIR="$(mktemp -d "$REPORT_ROOT/retry.XXXXXXXX")"
     fi
-    REPORT="$ARTIFACT_DIR/stages.tsv"
     REVISION="$(git -C "$ROOT_DIR" rev-parse HEAD 2>/dev/null || echo unknown)"
-    printf 'revision\tprofile\tstage\tresult\tstatus\tseconds\tartifact\tcommand\n' > "$REPORT"
+    printf 'revision\tprofile\tstage\tresult\tstatus\tseconds\tartifact\tcommand\n' > "$ARTIFACT_DIR/stages.tsv"
     PLAN=()
     case "$PROFILE" in
         normal|all)
@@ -35,6 +54,7 @@ initialize_report() {
         PLAN+=(partyload-stable partyload-udp-loss partyload-recovery partyload-seeded-faults
             partynet-tcp-cut partynet-host-restart)
     fi
+    REPORT="$ARTIFACT_DIR/stages.tsv"
 }
 
 record_stage() {
@@ -53,11 +73,16 @@ record_stage() {
 
 finish_report() {
     local status=$1 result=blocked
+    # A signal trap can run immediately after a pipeline, before run_stage logs its status.
+    if [[ $status != 0 && -n $ACTIVE_STAGE ]] && ! awk -F '\t' -v label="$ACTIVE_STAGE" \
+        '$3 == label {found=1} END {exit !found}' "$REPORT"; then
+        record_stage "$ACTIVE_STAGE" signal-or-exit "$status" "$((SECONDS - ACTIVE_START))" \
+            "$ACTIVE_LOG" "$ACTIVE_COMMAND"
+    fi
     if [[ $status != 0 ]] && ! awk -F '\t' 'NR > 1 && $5 != 0 {found=1} END {exit !found}' "$REPORT"; then
         record_stage setup-or-cleanup failed "$status" "$SECONDS" "$ARTIFACT_DIR" "scripts/verify.sh $PROFILE"
     fi
     if [[ $status == 0 ]]; then result=skipped; fi
-    # tvOS package tests run in a subshell. The ledger is shared across both shells.
     local missing
     missing="$(awk -F '\t' -v plan="${PLAN[*]}" 'BEGIN {n=split(plan,stages," ")} {seen[$3]=1} END {
         for (i=1; i<=n; i++) if (!(stages[i] in seen)) print stages[i]
@@ -73,6 +98,10 @@ run_stage() {
     shift 2
     local start=$SECONDS log="$ARTIFACT_DIR/$label.log" command result=passed status=0
     printf -v command '%q ' "$@"
+    ACTIVE_START=$start
+    ACTIVE_LOG=$log
+    ACTIVE_COMMAND=$command
+    ACTIVE_STAGE=$label
     echo "==> $label ($REVISION) $log"
     local -a statuses
     if [[ $kind == xcode ]] && command -v xcbeautify >/dev/null 2>&1; then
@@ -87,10 +116,11 @@ run_stage() {
     case "$status" in
         0) ;;
         124) result=deadline ;;
-        129|130|137|143) result=signal-or-exit ;;
+        129|130|131|137|143) result=signal-or-exit ;;
         *) result=failed ;;
     esac
     record_stage "$label" "$result" "$status" "$((SECONDS - start))" "$log" "$command"
+    ACTIVE_STAGE=""
     return "$status"
 }
 

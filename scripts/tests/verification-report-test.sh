@@ -67,4 +67,41 @@ attempt 1 evidence skipped
 assert_row live-controller failed 1
 attempt 0 evidence passed
 assert_row live-controller passed 0
+# Use a separate shell so the signal targets only the gate. Teardown must see the
+# completed report and finish even if the user sends a second signal.
+for signal in HUP INT QUIT TERM; do
+    case $signal in
+        HUP) expected=129 ;;
+        INT) expected=130 ;;
+        QUIT) expected=131 ;;
+        TERM) expected=143 ;;
+    esac
+    dir="$scratch/$signal"
+    mkdir "$dir"
+    actual=0
+    /bin/bash -euo pipefail -s -- "$ROOT_DIR" "$dir" "$signal" > "$scratch/output" 2>&1 <<'GATE' || actual=$?
+ROOT_DIR=$1
+ARTIFACT_DIR=$2
+source "$ROOT_DIR/scripts/verification-report.sh"
+teardown_verification() {
+    test -s "$ARTIFACT_DIR/first-failure.tsv"
+    kill -TERM "$$"
+    echo done > "$ARTIFACT_DIR/teardown"
+}
+install_verification_traps
+initialize_report
+run_logged tvos-partygames /bin/bash -c 'echo running; kill -s "$1" "$2"' stage "$3" "$$"
+GATE
+    if [[ $actual != "$expected" ]]; then
+        cat "$scratch/output" >&2
+        echo "Expected $expected for $signal, got $actual" >&2
+        exit 1
+    fi
+    latest="$dir/stages.tsv"
+    assert_row tvos-partygames signal-or-exit "$expected"
+    assert_row live-controller blocked -
+    [[ $(cut -f3 "$dir/first-failure.tsv") == tvos-partygames ]]
+    grep -Fq running "$(cut -f7 "$dir/first-failure.tsv")"
+    grep -Fq "done" "$dir/teardown"
+done
 echo "Stage reports preserve failures, deadlines, blocked stages and retries."
