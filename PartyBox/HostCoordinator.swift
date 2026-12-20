@@ -178,17 +178,23 @@ final class HostCoordinator {
     @ObservationIgnored private var botDrainFinishedForTesting: (@MainActor (UUID) -> Void)?
 #endif
 
-    var menuItems: [String] { menuLayout.mainEntries.map(\.title) }
-    var menuDetails: [String] { menuLayout.mainEntries.map(\.detail) }
+    var projection: PartyProjection {
+        let options = games.indices.contains(menuSelection) && phase == .playing
+            ? games[menuSelection].availableModifiers(participantCount: currentParticipants.count) : []
+        return PartyProjection(
+            flow: flow, series: series, games: games.map(\.descriptor), match: gameAdapter.match,
+            participation: participation, modifiers: options, cupSetupSelection: cupSetupSelection,
+            readyBots: readyBots, botFillTarget: botFillTarget, difficulty: currentBotDifficulty.title,
+            botDifficultyChange: botDifficultyChange, nextModifier: pendingModifier?.title
+        )
+    }
+
+    var menuItems: [String] { projection.menuItems }
+    var menuDetails: [String] { projection.menuDetails }
     var cupEligibleGames: [GameDescriptor] { menuLayout.cupEligibleGames }
-    var cupSetupItems: [String] {
-        let selectedIDs = Set(selectedCupGameIDs)
-        return menuLayout.cupEntries.map { $0.title(selectedIDs: selectedIDs) }
-    }
-    var cupSetupDetails: [String] {
-        menuLayout.cupEntries.map { $0.detail(selectedCount: selectedCupGameIDs.count) }
-    }
-    var cupLeaderboard: [CupStandingRecord] { makeCupStandings() }
+    var cupSetupItems: [String] { projection.cupSetupItems }
+    var cupSetupDetails: [String] { projection.cupSetupDetails }
+    var cupLeaderboard: [CupStandingRecord] { projection.cupLeaderboard }
     var currentGameTitle: String {
         games.indices.contains(menuSelection) ? games[menuSelection].descriptor.title : "PARTYBOX"
     }
@@ -207,9 +213,6 @@ final class HostCoordinator {
     }
     var connectedCount: Int { players.filter(\.isConnected).count }
     private var readyBots: [ControllerID: PlayerID] { bots.compactMapValues { $0.player?.id } }
-    private var matchReadyPlayers: [GameParticipant] {
-        MatchSeries.available(in: flow.roster, readyBots: readyBots)
-    }
     var connectedHumanCount: Int {
         players.filter { $0.isConnected && $0.kind == .human }.count
     }
@@ -222,17 +225,7 @@ final class HostCoordinator {
     }
     var requiredReadyCount: Int { flow.requiredReadyCount }
     var readyCount: Int { flow.readyCount }
-    var canStart: Bool {
-        switch phase {
-        case .lobby: return connectedCount > 0
-        case .cupSetup: return selectedCupGameIDs.count == 3 && !matchReadyPlayers.isEmpty
-        case .cupStandings: return cupEventIndex + 1 < selectedCupGameIDs.count
-        case .gameMenu, .gameOver:
-            guard games.indices.contains(menuSelection) else { return menuSelection == menuLayout.cupMenuIndex && !matchReadyPlayers.isEmpty }
-            return matchReadyPlayers.count >= games[menuSelection].descriptor.minimumPlayers
-        case .playing, .finishing, .cupComplete, .history: return false
-        }
-    }
+    var canStart: Bool { projection.canStart }
 
     init(
         configuration suppliedConfiguration: HostLaunchConfiguration? = nil,
@@ -843,10 +836,6 @@ final class HostCoordinator {
         })
     }
 
-    private func makeCupStandings() -> [CupStandingRecord] {
-        series.cup?.standings(livePlayers: liveCupPlayers()) ?? []
-    }
-
     private func resetCup() {
         series.resetCup()
         cupSetupSelection = 0
@@ -914,144 +903,14 @@ final class HostCoordinator {
     }
 
     private func layout(for playerID: PlayerID) -> PartyBoxCore.ControllerLayout {
-        switch phase {
-        case .lobby:
-            return lobbyLayout(for: playerID)
-        case .gameMenu:
-            return .menu(.init(
-                items: menuItems,
-                details: menuDetails,
-                selected: menuSelection,
-                control: controlStatus(for: playerID)
-            ))
-        case .cupSetup:
-            return .menu(.init(
-                kind: .cupSetup,
-                items: cupSetupItems,
-                details: cupSetupDetails,
-                selected: cupSetupSelection,
-                control: controlStatus(for: playerID)
-            ))
-        case .history: return .historyNavigation
-        case .finishing(let outcome):
-            return .gameOver(.init(
-                title: outcome.title, subtitle: "Saving results…", control: controlStatus(for: playerID)
-            ))
-        case .gameOver(let outcome):
-            return .gameOver(.init(
-                title: outcome.title,
-                subtitle: outcome.subtitle,
-                nextUp: pendingModifier?.title,
-                control: controlStatus(for: playerID),
-                botDifficultyChange: botDifficultyChange
-            ))
-        case .cupStandings:
-            let leaders = cupLeaderboard.filter { $0.rank == 1 }
-            let subtitle: String
-            if let leader = leaders.first {
-                subtitle = leaders.count == 1
-                    ? "\(leader.displayName) leads with \(leader.points) points"
-                    : "\(leaders.count) players tied for the lead with \(leader.points) points"
-            } else {
-                subtitle = "Party Cup continues"
-            }
-            return .gameOver(.init(
-                title: "EVENT \(cupEventIndex + 1) COMPLETE",
-                subtitle: subtitle,
-                nextUp: selectedCupGameIDs.indices.contains(cupEventIndex + 1)
-                    ? games.first(where: { $0.descriptor.id == selectedCupGameIDs[cupEventIndex + 1] })?.descriptor.title
-                    : nil,
-                control: controlStatus(for: playerID)
-            ))
-        case .cupComplete(let record):
-            let own = record.standings.first { standing in
-                flow.roster.controllerID(for: playerID) == standing.controllerID
-            }
-            let title: String
-            if own?.rank == 1 {
-                title = record.champions.count > 1 ? "YOU SHARE THE PARTY CUP TITLE" : "YOU WON THE PARTY CUP"
-            } else {
-                title = "PARTY CUP COMPLETE"
-            }
-            return .gameOver(.init(
-                title: title,
-                subtitle: own.map { "#\($0.rank)  •  \($0.points) POINTS  •  \($0.eventWins) EVENT WINS" } ?? "See the final standings on the TV",
-                control: controlStatus(for: playerID)
-            ))
-        case .playing:
-            guard games.indices.contains(menuSelection) else { return lobbyLayout(for: playerID) }
-            let game = games[menuSelection]
-            let role = role(for: playerID) ?? .waiting(position: 1)
-            let screen: ControllerScreen
-            if role == .active {
-                screen = currentSession?.controllerScreen(for: playerID) ?? SpectatorScreenFactory.make(
-                    game: game.descriptor,
-                    state: .init(role: .active, choices: [], tallies: [:], selection: nil)
-                )
-            } else {
-                screen = SpectatorScreenFactory.make(
-                    game: game.descriptor,
-                    state: .init(
-                        role: role,
-                        choices: game.availableModifiers(participantCount: currentParticipants.count),
-                        tallies: voteTallies,
-                        selection: participation.votes[playerID]
-                    )
-                )
-            }
-            do {
-                return .game(.init(gameID: game.descriptor.id, payload: try PartyBoxWireCodec.encode(screen)))
-            } catch {
-                logger.error("Controller screen for \(game.descriptor.id, privacy: .public) is too large or invalid: \(error.localizedDescription, privacy: .public)")
-                return unavailableGameLayout(gameID: game.descriptor.id)
-            }
+        let snapshot = projection
+        var capture: MatchScreen?
+        if let id = snapshot.match?.id, snapshot.role(for: playerID) == .active,
+           let owner = snapshot.flow.roster.member(for: playerID), gameAdapter.match?.id == id,
+           let screen = currentSession?.controllerScreen(for: playerID) {
+            capture = MatchScreen(match: id, revision: snapshot.flow.roster.revision, owner: owner, screen: screen)
         }
-    }
-
-    private func lobbyLayout(for playerID: PlayerID) -> PartyBoxCore.ControllerLayout {
-        .lobby(.init(
-            captainID: captainID,
-            isCaptain: playerID == captainID,
-            botFillTarget: botFillTarget,
-            activeBotCount: activeBotCount,
-            maximumBotCount: PartyBoxRuntimeLimits.maximumLobbyBots,
-            botDifficulty: currentBotDifficulty.title
-        ))
-    }
-
-    private func controlStatus(for playerID: PlayerID) -> PartyControlStatus {
-        PartyControlStatus(
-            captainID: captainID,
-            isCaptain: playerID == captainID,
-            isReady: readyPlayerIDs.contains(playerID),
-            readyCount: readyCount,
-            requiredReadyCount: requiredReadyCount,
-            canToggleReady: playerID != captainID && canToggleReadiness
-        )
-    }
-
-    private var canToggleReadiness: Bool {
-        guard canStart else { return false }
-        switch phase {
-        case .gameMenu:
-            return games.indices.contains(menuSelection)
-        case .cupSetup, .gameOver, .cupStandings:
-            return true
-        case .lobby, .playing, .finishing, .history, .cupComplete:
-            return false
-        }
-    }
-
-    private func unavailableGameLayout(gameID: String) -> PartyBoxCore.ControllerLayout {
-        let screen = ControllerScreen(
-            accessibilityID: "controller.layout.unavailable",
-            accentColorHex: "#FF9F0A",
-            components: [
-                .text(.init(id: "unavailable", text: "CONTROLLER UNAVAILABLE", style: .title)),
-                .text(.init(id: "detail", text: "This game sent a controller screen that was too large.", style: .body)),
-            ]
-        )
-        return .game(.init(gameID: gameID, payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
+        return snapshot.layout(for: playerID, capture: capture)
     }
 
     private func encodedLayoutPresentation(_ layout: PartyBoxCore.ControllerLayout, for playerID: PlayerID) -> Data? {
@@ -1061,9 +920,9 @@ final class HostCoordinator {
             logger.error("Controller layout exceeded the application payload limit: \(error.localizedDescription, privacy: .public)")
             let fallback: PartyBoxCore.ControllerLayout
             if case .game(let envelope) = layout {
-                fallback = unavailableGameLayout(gameID: envelope.gameID)
+                fallback = projection.unavailableGameLayout(gameID: envelope.gameID)
             } else {
-                fallback = lobbyLayout(for: playerID)
+                fallback = projection.lobbyLayout(for: playerID)
             }
             do {
                 return try PartyBoxWireCodec.encode(HostPresentation.layout(fallback))
@@ -1395,7 +1254,7 @@ final class HostCoordinator {
     }
 
     func controlStatusForTesting(_ playerID: PlayerID) -> PartyControlStatus {
-        controlStatus(for: playerID)
+        projection.controlStatus(for: playerID)
     }
 
     func currentGameControllerScreenForTesting(_ playerID: PlayerID) -> ControllerScreen? {

@@ -10,24 +10,25 @@ struct ContentView: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        let snapshot = coordinator.projection
         ZStack {
             PartyBackdrop()
-            switch coordinator.phase {
+            switch snapshot.phase {
             case .lobby:
                 ZStack {
-                    LobbyView(coordinator: coordinator)
+                    LobbyView(snapshot: snapshot, hostName: coordinator.host.hostName, status: coordinator.statusMessage)
                     phaseMarker("host.phase.lobby", label: "Lobby")
                 }
                 .transition(.opacity.combined(with: .scale(scale: 0.96)))
             case .gameMenu:
                 ZStack {
-                    GameMenuView(coordinator: coordinator)
+                    GameMenuView(snapshot: snapshot)
                     phaseMarker("host.phase.menu", label: "Game menu")
                 }
                 .transition(.opacity.combined(with: .move(edge: .trailing)))
             case .cupSetup:
                 ZStack {
-                    CupSetupView(coordinator: coordinator)
+                    CupSetupView(snapshot: snapshot)
                     phaseMarker("host.phase.cupSetup", label: "Party Cup setup")
                 }
                 .transition(.opacity.combined(with: .move(edge: .trailing)))
@@ -59,13 +60,13 @@ struct ContentView: View {
                 .accessibilityIdentifier("host.phase.finishing")
             case let .gameOver(result):
                 ZStack {
-                    GameOverView(result: result, coordinator: coordinator)
+                    GameOverView(result: result, snapshot: snapshot)
                     phaseMarker("host.phase.gameOver", label: "Game over")
                 }
                 .transition(.opacity.combined(with: .scale(scale: 1.04)))
             case let .cupStandings(result):
                 ZStack {
-                    CupStandingsView(result: result, coordinator: coordinator)
+                    CupStandingsView(result: result, snapshot: snapshot)
                     phaseMarker("host.phase.cupStandings", label: "Party Cup standings")
                 }
                 .transition(.opacity.combined(with: .scale(scale: 1.02)))
@@ -86,7 +87,7 @@ struct ContentView: View {
         }
         .animation(
             coordinator.configuration.disableAnimations ? nil : .spring(response: 0.42, dampingFraction: 0.86),
-            value: coordinator.phase
+            value: snapshot.phase
         )
         .focusable()
 #if os(macOS)
@@ -141,7 +142,9 @@ struct ContentView: View {
 }
 
 private struct LobbyView: View {
-    @Bindable var coordinator: HostCoordinator
+    let snapshot: PartyProjection
+    let hostName: String
+    let status: String
 
     var body: some View {
         VStack(spacing: 26) {
@@ -149,7 +152,7 @@ private struct LobbyView: View {
             Text("Open PartyPad on iPhone and choose this host")
                 .font(.title3.weight(.medium))
                 .foregroundStyle(.white.opacity(0.72))
-            Text(coordinator.host.hostName)
+            Text(hostName)
                 .accessibilityIdentifier("host.name")
                 .font(.title2.monospaced().weight(.bold))
                 .foregroundStyle(PartyTheme.cyan)
@@ -159,12 +162,12 @@ private struct LobbyView: View {
 
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 18), count: 4), spacing: 18) {
                 ForEach(0..<PartyNetConstants.maximumControllers, id: \.self) { index in
-                    let player = coordinator.players.first { $0.id.rawValue == UInt8(index) }
+                    let player = snapshot.players.first { $0.id.rawValue == UInt8(index) }
                     PlayerCard(
                         number: index + 1,
                         player: player,
-                        isCaptain: player?.id == coordinator.captainID,
-                        isReady: player.map { coordinator.readyPlayerIDs.contains($0.id) } == true
+                        isCaptain: player?.id == snapshot.captainID,
+                        isReady: player.map { snapshot.readyPlayerIDs.contains($0.id) } == true
                     )
                     .accessibilityIdentifier("host.playerSlot.\(index + 1)")
                 }
@@ -172,11 +175,11 @@ private struct LobbyView: View {
             .frame(maxWidth: 1_220)
 
             HStack(spacing: 28) {
-                Label("BOTS \(coordinator.activeBotCount)/\(coordinator.botFillTarget)", systemImage: "cpu")
+                Label("BOTS \(snapshot.activeBotCount)/\(snapshot.botFillTarget)", systemImage: "cpu")
                     .accessibilityIdentifier("host.lobby.botStatus")
-                Label("\(coordinator.currentBotDifficulty.title)", systemImage: "gauge.with.dots.needle.50percent")
+                Label("\(snapshot.difficulty)", systemImage: "gauge.with.dots.needle.50percent")
                     .accessibilityIdentifier("host.lobby.botDifficulty")
-                if let captain = coordinator.players.first(where: { $0.id == coordinator.captainID }) {
+                if let captain = snapshot.players.first(where: { $0.id == snapshot.captainID }) {
                     Label("\(captain.mark.glyph) \(captain.displayName) CAPTAIN", systemImage: "crown.fill")
                         .accessibilityIdentifier("host.lobby.captain")
                 }
@@ -185,13 +188,13 @@ private struct LobbyView: View {
             .foregroundStyle(.white.opacity(0.75))
 
             HStack(spacing: 18) {
-                Circle().fill(coordinator.canStart ? PartyTheme.lime : .gray).frame(width: 12, height: 12)
-                Text(coordinator.canStart ? "PRESS SELECT TO CHOOSE A GAME" : "WAITING FOR A CONTROLLER")
+                Circle().fill(snapshot.canStart ? PartyTheme.lime : .gray).frame(width: 12, height: 12)
+                Text(snapshot.canStart ? "PRESS SELECT TO CHOOSE A GAME" : "WAITING FOR A CONTROLLER")
                     .accessibilityIdentifier("host.lobby.start")
                     .font(.headline.monospaced().weight(.bold))
             }
             .foregroundStyle(.white)
-            Text(coordinator.statusMessage)
+            Text(status)
                 .accessibilityIdentifier("host.status")
                 .font(.subheadline.monospaced())
                 .foregroundStyle(.white.opacity(0.5))
@@ -201,34 +204,34 @@ private struct LobbyView: View {
 }
 
 private struct GameMenuView: View {
-    @Bindable var coordinator: HostCoordinator
+    let snapshot: PartyProjection
 
     var body: some View {
         VStack(spacing: 20) {
             PartyWordmark(kicker: "CHOOSE YOUR CHAOS", title: "GAME SELECT")
-            HostSelectionGrid(count: coordinator.menuItems.count, selection: coordinator.menuSelection, maxWidth: 1_350) { index in
+            HostSelectionGrid(count: snapshot.menuItems.count, selection: snapshot.menuSelection, maxWidth: 1_350) { index in
                 HStack(spacing: 16) {
-                    Text(index == coordinator.menuSelection ? "▶" : "")
+                    Text(index == snapshot.menuSelection ? "▶" : "")
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(coordinator.menuItems[index]).font(.system(size: 31, weight: .black, design: .rounded))
-                        Text(coordinator.menuDetails[index])
+                        Text(snapshot.menuItems[index]).font(.system(size: 31, weight: .black, design: .rounded))
+                        Text(snapshot.menuDetails[index])
                             .font(.subheadline.monospaced())
                             .foregroundStyle(.white.opacity(0.6))
                     }
                     Spacer()
                 }
-                .foregroundStyle(index == coordinator.menuSelection ? PartyTheme.magenta : .white)
+                .foregroundStyle(index == snapshot.menuSelection ? PartyTheme.magenta : .white)
                 .padding(20)
                 .frame(maxWidth: .infinity, minHeight: 112, alignment: .leading)
                 .background(.black.opacity(0.38), in: RoundedRectangle(cornerRadius: 20))
-                .overlay(RoundedRectangle(cornerRadius: 20).stroke(index == coordinator.menuSelection ? PartyTheme.magenta.opacity(0.8) : .white.opacity(0.1), lineWidth: 2))
+                .overlay(RoundedRectangle(cornerRadius: 20).stroke(index == snapshot.menuSelection ? PartyTheme.magenta.opacity(0.8) : .white.opacity(0.1), lineWidth: 2))
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("host.menu.action.\(index)")
             }
             Text("SELECT TO PLAY  •  MENU/ESC TO RETURN")
                 .font(.headline.monospaced().weight(.bold))
                 .foregroundStyle(.white.opacity(0.72))
-            PartyReadyStatus(coordinator: coordinator)
+            PartyReadyStatus(snapshot: snapshot)
         }
         .padding(.horizontal, 44)
         .padding(.vertical, 24)
@@ -236,28 +239,28 @@ private struct GameMenuView: View {
 }
 
 private struct CupSetupView: View {
-    @Bindable var coordinator: HostCoordinator
+    let snapshot: PartyProjection
 
     var body: some View {
         VStack(spacing: 20) {
             PartyWordmark(kicker: "THREE EVENTS • ONE CHAMPION", title: "PARTY CUP")
             Text("Captain: choose three different games. Everyone else: ready up on your phone.")
                 .font(.title3.monospaced()).foregroundStyle(.white.opacity(0.72))
-            HostSelectionGrid(count: coordinator.cupSetupItems.count, selection: coordinator.cupSetupSelection, maxWidth: 1_300) { index in
+            HostSelectionGrid(count: snapshot.cupSetupItems.count, selection: snapshot.cupSetupSelection, maxWidth: 1_300) { index in
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(coordinator.cupSetupItems[index]).font(.system(size: 30, weight: .black, design: .rounded))
-                    Text(coordinator.cupSetupDetails[index])
+                    Text(snapshot.cupSetupItems[index]).font(.system(size: 30, weight: .black, design: .rounded))
+                    Text(snapshot.cupSetupDetails[index])
                         .font(.subheadline.monospaced()).foregroundStyle(.white.opacity(0.6))
                 }
-                .foregroundStyle(index == coordinator.cupSetupSelection ? PartyTheme.lime : .white)
+                .foregroundStyle(index == snapshot.cupSetupSelection ? PartyTheme.lime : .white)
                 .padding(22)
                 .frame(maxWidth: .infinity, minHeight: 108, alignment: .leading)
                 .background(.black.opacity(0.4), in: RoundedRectangle(cornerRadius: 20))
-                .overlay(RoundedRectangle(cornerRadius: 20).stroke(index == coordinator.cupSetupSelection ? PartyTheme.lime : .white.opacity(0.1), lineWidth: 2))
+                .overlay(RoundedRectangle(cornerRadius: 20).stroke(index == snapshot.cupSetupSelection ? PartyTheme.lime : .white.opacity(0.1), lineWidth: 2))
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("host.cupSetup.action.\(index)")
             }
-            PartyReadyStatus(coordinator: coordinator)
+            PartyReadyStatus(snapshot: snapshot)
             Text("SELECT TO ADD/REMOVE  •  PICK START PARTY CUP WHEN 3/3 ARE READY")
                 .font(.headline.monospaced().weight(.bold)).foregroundStyle(.white.opacity(0.68))
         }
@@ -291,14 +294,14 @@ private struct HostSelectionGrid<Card: View>: View {
 
 private struct CupStandingsView: View {
     let result: GameOutcome
-    @Bindable var coordinator: HostCoordinator
+    let snapshot: PartyProjection
 
     var body: some View {
         VStack(spacing: 22) {
             PartyWordmark(kicker: result.title, title: "CUP STANDINGS")
-            CupStandingsList(standings: coordinator.cupLeaderboard)
-            PartyReadyStatus(coordinator: coordinator)
-            Text("SELECT WHEN READY FOR EVENT \(coordinator.cupEventIndex + 2) OF 3")
+            CupStandingsList(standings: snapshot.cupLeaderboard)
+            PartyReadyStatus(snapshot: snapshot)
+            Text("SELECT WHEN READY FOR EVENT \(snapshot.cupEventIndex + 2) OF 3")
                 .font(.headline.monospaced().weight(.bold)).foregroundStyle(PartyTheme.lime)
         }
         .padding(50)
@@ -358,7 +361,7 @@ private struct CupStandingsList: View {
 
 private struct GameOverView: View {
     let result: GameOutcome
-    @Bindable var coordinator: HostCoordinator
+    let snapshot: PartyProjection
 
     var body: some View {
         VStack(spacing: 26) {
@@ -374,13 +377,13 @@ private struct GameOverView: View {
             Text(result.subtitle)
                 .font(.title2.monospaced())
                 .foregroundStyle(.white.opacity(0.74))
-            if let change = coordinator.botDifficultyChange {
+            if let change = snapshot.botDifficultyChange {
                 Text(change)
                     .font(.title3.monospaced().weight(.black))
                     .foregroundStyle(PartyTheme.cyan)
                     .accessibilityIdentifier("host.gameOver.botDifficulty")
             }
-            PartyReadyStatus(coordinator: coordinator)
+            PartyReadyStatus(snapshot: snapshot)
             Text("SELECT: NEXT MATCH   •   MENU/ESC: GAME SELECT")
                 .accessibilityIdentifier("host.gameOver.controls")
                 .font(.headline.monospaced().weight(.bold))
@@ -439,11 +442,11 @@ private struct PlayerCard: View {
 }
 
 private struct PartyReadyStatus: View {
-    @Bindable var coordinator: HostCoordinator
+    let snapshot: PartyProjection
 
     var body: some View {
-        if coordinator.connectedHumanCount > 1 {
-            Text("READY \(coordinator.readyCount)/\(coordinator.requiredReadyCount)  •  CAPTAIN CAN START NOW")
+        if snapshot.connectedHumanCount > 1 {
+            Text("READY \(snapshot.readyCount)/\(snapshot.requiredReadyCount)  •  CAPTAIN CAN START NOW")
                 .font(.headline.monospaced().weight(.bold))
                 .foregroundStyle(PartyTheme.lime)
                 .accessibilityIdentifier("host.ready.status")
