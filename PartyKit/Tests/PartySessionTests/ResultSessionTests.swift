@@ -112,3 +112,53 @@ func retainedResultsAreScopedToTheAdmissionAndParty(clearMatches: Bool, clearCup
     let expected = matchIDs.suffix(8).map(ResultReference.match) + cups.suffix(8).map { .cup($0.id) }
     #expect(session.claim(for: p.recipient(404)) == expected)
 }
+
+@Test(arguments: [true, false])
+func conflictingWinnerRejectsMatchAndFinalCup(currentRun: Bool) throws {
+    let p = Pilot()
+    var session = ResultSession(scope: p.scope)
+    let batch = try p.playToLastSave(&session)
+    let cup = try #require(batch.cup)
+    let match = batch.match
+    let stored = MatchRecord(
+        id: match.id, gameID: match.gameID, gameTitle: match.gameTitle, endedAt: match.endedAt,
+        durationSeconds: match.durationSeconds, modifierTitle: match.modifierTitle,
+        participants: match.participants.map {
+            MatchParticipant(controllerID: $0.controllerID, displayName: $0.displayName, colorHex: $0.colorHex,
+                             outcome: $0.outcome == .won ? .lost : .won, kind: $0.kind)
+        }, metrics: match.metrics
+    )
+    if !currentRun {
+        session.changeScope(to: .init(party: p.scope.party, run: fixtureID(505)))
+    }
+    let receipt = FinishReceipt.match(batch.id, stored, .duplicate)
+    #expect(session.receive(receipt, admissions: p.admissions) == (currentRun ? [.matchConflict] : []))
+    #expect(session.progress == .idle)
+    #expect(session.receive(receipt, admissions: p.admissions).isEmpty)
+    #expect(session.receive(.cup(batch.id, cup, .inserted), admissions: p.admissions).isEmpty)
+    let replay = session.claim(for: p.recipient(71))
+    #expect(!replay.contains(.match(match.id)))
+    #expect(!replay.contains(.cup(cup.id)))
+}
+
+@Test func compatibleDuplicateUsesStoredMatchWithoutReplay() throws {
+    let p = Pilot()
+    var session = ResultSession(scope: p.scope)
+    let batch = try p.playToLastSave(&session)
+    let match = batch.match
+    let stored = MatchRecord(
+        id: match.id, gameID: match.gameID, gameTitle: "Original", endedAt: match.endedAt,
+        durationSeconds: match.durationSeconds, modifierTitle: match.modifierTitle,
+        participants: match.participants, metrics: match.metrics
+    )
+    let effects = session.receive(.match(batch.id, stored, .duplicate), admissions: p.admissions)
+    guard case .publishMatch(let published) = effects.first else {
+        Issue.record("Missing match publication")
+        return
+    }
+    #expect(effects.count == 1)
+    #expect(published.batch.match == stored)
+    let cup = try #require(batch.cup)
+    #expect(session.receive(.cup(batch.id, cup, .duplicate), admissions: p.admissions) == [.publishCup(cup)])
+    #expect(!session.claim(for: p.recipient(71)).contains(.match(match.id)))
+}

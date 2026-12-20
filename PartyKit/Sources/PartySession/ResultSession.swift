@@ -21,6 +21,7 @@ public struct ResultRecipient: Equatable, Sendable {
 
 public enum ResultEffect: Equatable, Sendable {
     case deliver(ResultReference)
+    case matchConflict
     case publishMatch(PendingFinish)
     case publishCup(CupRecord)
 }
@@ -91,6 +92,10 @@ public struct ResultSession: Sendable {
         switch receipt {
         case let .match(_, record, result):
             guard !awaitingCup, record.id == pending.batch.match.id else { return [] }
+            guard result.wasInserted || pending.batch.agreesWithResult(of: record) else {
+                progress = .idle
+                return current ? [.matchConflict] : []
+            }
             awaitingCup = pending.batch.cup != nil
             if !awaitingCup { progress = .idle }
             guard current else { return [] }
@@ -106,8 +111,14 @@ public struct ResultSession: Sendable {
                     matches[key] = window
                 }
                 effects.append(.deliver(reference))
+                effects.append(.publishMatch(pending))
+            } else {
+                let batch = FinishBatch(scope: receipt.id.scope, match: record, cup: pending.batch.cup)
+                effects.append(.publishMatch(PendingFinish(
+                    batch: batch, outcome: pending.outcome, participants: pending.participants,
+                    admissions: pending.admissions, ledger: pending.ledger
+                )))
             }
-            effects.append(.publishMatch(pending))
         case let .cup(_, record, result):
             guard awaitingCup, record.id == pending.batch.cup?.id else { return [] }
             awaitingCup = false
