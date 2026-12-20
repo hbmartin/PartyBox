@@ -38,37 +38,20 @@ final class HostCoordinator {
     typealias DiagnosticsReport = HostRecords.DiagnosticsReport
     typealias DiagnosticsExporter = HostRecords.DiagnosticsExporter
 
-    enum DisplaySceneState {
-        case hidden
-        case inactive
-        case active
-    }
-
-    enum DisplayWake: Equatable {
-        case off
-        case match
-        case grace(until: ContinuousClock.Instant)
-    }
-
-    private static let displayWakeGracePeriod: Duration = .seconds(300)
+    typealias DisplaySceneState = DisplayWakePolicy.Visibility
+    typealias DisplayWake = DisplayWakePolicy.Decision
 
     let host: PartyHost
     let configuration: HostLaunchConfiguration
-    var displaySceneState: DisplaySceneState = .hidden
-    private var displayWakeGraceDeadline: ContinuousClock.Instant?
+    private var wake = DisplayWakePolicy()
+    var displaySceneState: DisplaySceneState {
+        get { wake.visibility }
+        set { wake.visibility = newValue }
+    }
     private(set) var phase: HostPhase {
         get { flow.phase }
         set {
-            switch newValue {
-            case .playing:
-                displayWakeGraceDeadline = nil
-            case .gameOver, .cupStandings, .cupComplete:
-                if flow.phase.holdsMatch {
-                    displayWakeGraceDeadline = ContinuousClock().now.advanced(by: Self.displayWakeGracePeriod)
-                }
-            default:
-                break
-            }
+            wake.transition(from: flow.phase, to: newValue, at: ContinuousClock().now)
             flow.phase = newValue
         }
     }
@@ -473,19 +456,7 @@ final class HostCoordinator {
     }
 
     func displayWake(at now: ContinuousClock.Instant = ContinuousClock().now) -> DisplayWake {
-        guard displaySceneState != .hidden else { return .off }
-        if phase.holdsMatch { return .match }
-        if let deadline = displayWakeGraceDeadline, now < deadline {
-            return .grace(until: deadline)
-        }
-        return .off
-    }
-
-    private func renewDisplayWakeGrace(at now: ContinuousClock.Instant) {
-        guard displaySceneState == .active, case .grace(let currentDeadline) = displayWake(at: now) else { return }
-        let renewedDeadline = now.advanced(by: Self.displayWakeGracePeriod)
-        guard renewedDeadline > currentDeadline else { return }
-        displayWakeGraceDeadline = renewedDeadline
+        wake.decision(for: phase, at: now)
     }
 
     func runDisplayWakeGraceTimer(
@@ -495,9 +466,10 @@ final class HostCoordinator {
             try await Task.sleep(until: $0, clock: .continuous)
         }
     ) async {
-        while !Task.isCancelled, displayWakeGraceDeadline == deadline {
-            if now() >= deadline {
-                displayWakeGraceDeadline = nil
+        while !Task.isCancelled, wake.deadline == deadline {
+            let instant = now()
+            if instant >= deadline {
+                wake.expire(deadline, at: instant)
                 return
             }
             do {
@@ -533,7 +505,7 @@ final class HostCoordinator {
         )
         let now = suppliedNow ?? ContinuousClock().now
         guard let intents = flow.apply(action, source: source, now: now, context: context) else { return }
-        renewDisplayWakeGrace(at: now)
+        wake.acceptedActivity(in: phase, at: now)
         execute(intents)
     }
 
@@ -766,7 +738,7 @@ final class HostCoordinator {
             botFillTarget = target
             requestBotReconciliation()
         }
-        renewDisplayWakeGrace(at: now)
+        wake.acceptedActivity(in: phase, at: now)
         clearReadiness()
         requestLayoutBroadcast()
     }
@@ -1454,7 +1426,7 @@ final class HostCoordinator {
     private func resetRuntime() {
         flow.reset()
         membershipGap = false
-        displayWakeGraceDeadline = nil
+        wake.stop()
         reactionTasks.values.forEach { $0.cancel() }
         reactionTasks.removeAll()
         lastReactionAt.removeAll()
