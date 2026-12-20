@@ -3,6 +3,7 @@ import Observation
 import PartyBoxCore
 import PartyGameRuntime
 import PartyNet
+import PartySession
 
 @MainActor
 @Observable
@@ -131,15 +132,12 @@ final class HostBotDirector {
 
     @discardableResult
     func updateDifficulty(after outcome: GameOutcome, participants: [GameParticipant], gameID: String) -> String? {
-        let hasHuman = participants.contains { $0.player.kind == .human }
-        let hasBot = participants.contains { $0.player.kind == .bot }
-        guard hasHuman, hasBot, let winner = outcome.winner,
-              let winnerKind = participants.first(where: { $0.player.id == winner })?.player.kind else {
-            botDifficultyChange = nil
-            return nil
-        }
         let previous = difficultyByGameID[gameID] ?? .normal
-        let updated = winnerKind == .human ? previous.harder : previous.easier
+        let updated = switch Participation.difficultyChange(after: outcome, participants: participants) {
+        case .harder: previous.harder
+        case .easier: previous.easier
+        case .unchanged: previous
+        }
         guard updated != previous else {
             botDifficultyChange = nil
             return nil
