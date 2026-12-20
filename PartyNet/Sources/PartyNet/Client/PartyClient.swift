@@ -47,6 +47,10 @@ public final class PartyClient {
         eventHub.stream(onOverflow: onOverflow)
     }
 
+    /// Called in receive order before bounded stream delivery, including during resubscription.
+    /// Enqueue work here and return immediately. Subscribers still receive the application event.
+    @ObservationIgnored public var onApplicationReceived: (@MainActor (Data) -> Void)?
+
     public let controllerID: ControllerID
     public private(set) var displayName: String
     public private(set) var preferredMark: PlayerMark?
@@ -302,6 +306,10 @@ public final class PartyClient {
     public func interruptForTesting() async {
         await interruptConnectionForTesting()
     }
+
+    public func receiveApplicationForTesting(_ payload: Data) {
+        handle(.application(payload))
+    }
 #endif
 
     @ObservationIgnored var onInputEnqueuedForTesting: (() -> Void)?
@@ -544,6 +552,7 @@ public final class PartyClient {
             state = .rejected(reason.message)
         case let .application(payload):
             guard payload.count <= PartyNetConstants.maximumApplicationPayloadBytes else { return }
+            onApplicationReceived?(payload)
             eventHub.yield(.application(payload))
         case .inputAck:
             break
