@@ -123,3 +123,30 @@ import Testing
     #expect(afterStop.isEmpty)
     #expect(visible == [.lobby, .lobby, .gameMenu, .playing, .finishing(pilot.outcome), .gameOver(pilot.outcome), .lobby])
 }
+
+@Test func phonesLearnWhenOnlyTheCaptainCanStart() {
+    let pilot = Pilot()
+    let games = pilot.games.map {
+        GameDescriptor(id: $0, title: $0, summary: "", minimumPlayers: 1, maximumPlayers: 8)
+    }
+    let members = pilot.players.enumerated().map { i, person in
+        HostMember(player: person.player, controllerID: person.controllerID,
+                   admissionID: fixtureID(21 + i), connectionID: fixtureID(31 + i))
+    }
+    var flow = PartyNavigation()
+    flow.roster.apply(MembershipCommit(revision: 1, previous: [], members: members))
+    var series = MatchSeries()
+    for game in games { series.toggle(game) }
+    func guest(_ phase: HostPhase, cupSetupSelection: Int = 0) -> PartyControlStatus {
+        flow.phase = phase
+        return PartyProjection(flow: flow, series: series, games: games, cupSetupSelection: cupSetupSelection)
+            .controlStatus(for: PlayerID(1))
+    }
+    for status in [guest(.gameMenu), guest(.gameOver(pilot.outcome)), guest(.cupSetup, cupSetupSelection: 2)] {
+        #expect(status.canToggleReady && status.captainStarts)
+    }
+    for status in [guest(.cupSetup, cupSetupSelection: 3), guest(.cupStandings(pilot.outcome))] {
+        #expect(status.canToggleReady && !status.captainStarts)
+    }
+    #expect(!guest(.lobby).captainStarts)
+}

@@ -152,10 +152,9 @@ struct CoreModelsTests {
         let legacyControl = Data(
             #"{"captainID":null,"isCaptain":false,"isReady":false,"readyCount":1,"requiredReadyCount":2}"#.utf8
         )
-        #expect(!(try PartyBoxWireCodec.decode(
-            PartyControlStatus.self,
-            from: legacyControl
-        )).canToggleReady)
+        let control = try PartyBoxWireCodec.decode(PartyControlStatus.self, from: legacyControl)
+        #expect(!control.canToggleReady)
+        #expect(!control.captainStarts)
     }
 
     @Test func legacyMenusAndGameDescriptorsDecodeWithCompatibleDefaults() throws {

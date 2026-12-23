@@ -776,7 +776,8 @@ final class ControllerCoordinator {
             isReady: true,
             readyCount: 2,
             requiredReadyCount: 2,
-            canToggleReady: true
+            canToggleReady: true,
+            captainStarts: true
         )
         let captainLobby = LobbyLayout(
             captainID: currentPlayer.id,

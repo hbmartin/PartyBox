@@ -165,6 +165,8 @@ public struct PartyControlStatus: Codable, Equatable, Sendable {
     public let readyCount: Int
     public let requiredReadyCount: Int
     public let canToggleReady: Bool
+    /// Ready votes only inform the captain, who has to start the match.
+    public let captainStarts: Bool
 
     public init(
         captainID: PlayerID?,
@@ -172,7 +174,8 @@ public struct PartyControlStatus: Codable, Equatable, Sendable {
         isReady: Bool,
         readyCount: Int,
         requiredReadyCount: Int,
-        canToggleReady: Bool = false
+        canToggleReady: Bool = false,
+        captainStarts: Bool = false
     ) {
         self.captainID = captainID
         self.isCaptain = isCaptain
@@ -180,10 +183,11 @@ public struct PartyControlStatus: Codable, Equatable, Sendable {
         self.readyCount = max(0, readyCount)
         self.requiredReadyCount = max(0, requiredReadyCount)
         self.canToggleReady = canToggleReady
+        self.captainStarts = captainStarts
     }
 
     private enum CodingKeys: String, CodingKey {
-        case captainID, isCaptain, isReady, readyCount, requiredReadyCount, canToggleReady
+        case captainID, isCaptain, isReady, readyCount, requiredReadyCount, canToggleReady, captainStarts
     }
 
     public init(from decoder: any Decoder) throws {
@@ -194,7 +198,8 @@ public struct PartyControlStatus: Codable, Equatable, Sendable {
             isReady: try values.decode(Bool.self, forKey: .isReady),
             readyCount: try values.decode(Int.self, forKey: .readyCount),
             requiredReadyCount: try values.decode(Int.self, forKey: .requiredReadyCount),
-            canToggleReady: try values.decodeIfPresent(Bool.self, forKey: .canToggleReady) ?? false
+            canToggleReady: try values.decodeIfPresent(Bool.self, forKey: .canToggleReady) ?? false,
+            captainStarts: try values.decodeIfPresent(Bool.self, forKey: .captainStarts) ?? false
         )
     }
 

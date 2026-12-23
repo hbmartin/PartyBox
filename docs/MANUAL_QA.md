@@ -201,9 +201,14 @@ Stop and file a blocker if any step fails.
 - [ ] **NAV-04 — Mixed input sources:** Alternate Siri Remote and captain-phone navigation. Focus and
   selection remain synchronized without double activation.
 - [ ] **NAV-05 — Ready cancellation:** Toggle ready state, back out, and re-enter where the UI permits.
-  The room does not start until the required ready conditions are satisfied.
+  In Free Play, no number of ready phones starts a match; the captain or the TV does.
 - [ ] **NAV-06 — Rapid input:** Send quick direction and Select presses from the remote and phone. The UI
   remains deterministic and does not select an unintended game.
+- [ ] **NAV-07 — Guest ready while the captain chooses:** With two phones, finish a Free Play match. Tap
+  READY on the guest phone from the results screen, and again after the captain opens the game menu.
+  Nothing starts, and the guest phone says the captain starts. Moving to another game clears the ready
+  mark, and only the captain or the TV starts it. Repeat in Party Cup setup with three games picked:
+  the guest’s READY starts the Cup only while the captain is on START PARTY CUP.
 
 ### Game coverage
 
