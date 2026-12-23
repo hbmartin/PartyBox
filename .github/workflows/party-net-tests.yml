@@ -51,19 +51,6 @@ jobs:
           set -o pipefail
           swift test --package-path PartyNet list | grep -E 'ControlledTransportTests[./]'
           swift test --package-path PartyNet --no-parallel --filter ControlledTransportTests
-      - name: Temporary repeat of the controlled transport tests
-        if: always()
-        run: |
-          pass=0; fail=0
-          while (( SECONDS < 240 && pass + fail < 50 )); do
-            if swift test --package-path PartyNet --skip-build --no-parallel --filter ControlledTransportTests > repeat.log 2>&1; then
-              pass=$((pass + 1))
-            else
-              fail=$((fail + 1)); grep -E '✘|error:' repeat.log || tail -20 repeat.log
-            fi
-          done
-          echo "controlled transport repeats: pass=$pass fail=$fail" | tee -a "$GITHUB_STEP_SUMMARY"
-          (( pass > 0 && fail == 0 ))
       - name: Run gameplay and app-protocol regressions
         # PartyKit depends on PartyNet by local path, so a change to either package reruns both.
         run: swift test --package-path PartyKit --no-parallel

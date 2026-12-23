@@ -58,8 +58,8 @@ and verification watchdog tests, and JSON validation on Linux for pull requests 
 Changes under `PartyNet/`, `PartyKit/`, or to `.github/workflows/party-net-tests.yml` also run both packages' Swift tests on a
 hosted macOS runner, including gameplay, protocol policies, and the UDP queue limit. From PartyNet's
 `NetworkIntegrationTests`, the hosted selection runs only `ControlledTransportTests`, whose results
-do not depend on real timing. On a development Mac, `scripts/verify.sh normal` runs the complete PartyNet and PartyKit packages in Debug and Release,
-plus the Apple app and simulator tests.
+do not depend on real timing. On a development Mac, `scripts/verify.sh normal` runs the complete
+PartyNet and PartyKit packages in Debug and Release, plus the Apple app and simulator tests.
 
 Local verification uses Python 3 to give each PartyNet test command, including its build, a
 10-minute deadline. Set `PARTYBOX_PARTYNET_TEST_TIMEOUT_SECONDS` to a positive integer to override
