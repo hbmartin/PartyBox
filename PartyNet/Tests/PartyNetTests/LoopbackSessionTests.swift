@@ -87,13 +87,20 @@ extension NetworkIntegrationTests {
         self.honorsCancellation = honorsCancellation
       }
 
+      func hold(_ sequence: UInt32) async {
+        guard !open else { return }
+        await withCheckedContinuation { pending[sequence] = $0 }
+      }
+
+      func isHolding(_ sequence: UInt32) -> Bool { pending[sequence] != nil }
+
       func send(_ connection: NetworkConnection<UDP>, _ data: Data) async throws {
         let frame = try #require(InputFrame(data: data))
         sockets[frame.sequence] = ObjectIdentifier(connection)
         guard !open else { return }
         // By default, model a sender that reports success even after cancellation.
         await withTaskCancellationHandler {
-          await withCheckedContinuation { pending[frame.sequence] = $0 }
+          await hold(frame.sequence)
         } onCancel: { [honorsCancellation] in
           if honorsCancellation { Task { await self.release(frame.sequence) } }
         }
@@ -1697,6 +1704,42 @@ extension NetworkIntegrationTests {
         }
       } cleanup: {
         await datagrams.releaseAll()
+      }
+    }
+
+    @Test func expiredEarlyAcknowledgmentDoesNotRestoreUDP() async throws {
+      let clock = ManualTestClock()
+      let datagrams = StalledDatagrams()
+      let fallback = StalledDatagrams()
+      let interval = Duration.milliseconds(16)
+      try await withAsyncCleanup {
+        try await withWelcomedTransport(
+          displayName: "Expired Acknowledgment", clock: clock, inputSendInterval: interval,
+          datagramSender: { try await datagrams.send($0, $1) },
+          controlSender: { connection, message in
+            // Holding the TCP write stops the input loop from checking the deadline again.
+            if case .input(let frame) = message { await fallback.hold(frame.sequence) }
+            try await connection.send(message)
+          }
+        ) { transport, connectionID in
+          let start = clock.now
+          try await clock.waitForSleep(until: start.advanced(by: interval))
+          clock.advance(to: start.advanced(by: interval))
+          try await waitUntilAsync { await datagrams.isHolding(0) }
+          await transport.acknowledgeUDP(sequence: 0, connectionID: connectionID)
+          try await clock.waitForSleep(until: clock.now.advanced(by: interval))
+          clock.advance(to: start.advanced(by: PartyNetConstants.udpReadyTimeout))
+          try await waitUntilAsync { await fallback.isHolding(1) }
+          #expect(await transport.usesTCPFallbackForTesting(connectionID: connectionID) == true)
+
+          clock.advance(to: start.advanced(by: .milliseconds(1_050)))
+          await datagrams.release(0)
+          try await waitUntilAsync { await transport.outstandingUDPWrites == 0 }
+          #expect(await transport.usesTCPFallbackForTesting(connectionID: connectionID) == true)
+        }
+      } cleanup: {
+        await datagrams.releaseAll()
+        await fallback.releaseAll()
       }
     }
 

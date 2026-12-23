@@ -396,6 +396,10 @@ actor ClientTransport {
     sessions[connectionID] = session
   }
 
+  func usesTCPFallbackForTesting(connectionID: UUID) -> Bool? {
+    sessions[connectionID]?.usesTCPFallback
+  }
+
   func inputSequenceForTesting(connectionID: UUID) -> UInt32? {
     sessions[connectionID]?.sequence
   }
@@ -614,7 +618,10 @@ actor ClientTransport {
     session.lastUDPSentAt = attemptedAt
     sessions[connectionID] = session
     eventHub.yield(.inputSent(connectionID: connectionID, transport: .udp))
-    if let write, let acknowledgedAt = write.acknowledgedAt {
+    // The send can outlast its acknowledgment, and an expired one must not end fallback.
+    if let write, let acknowledgedAt = write.acknowledgedAt,
+      acknowledgedAt.duration(to: clock.now) < PartyNetConstants.udpReadyTimeout
+    {
       confirmUDP(sequence: write.sequence, at: acknowledgedAt, connectionID: connectionID)
     }
   }
