@@ -1139,6 +1139,15 @@ struct PartyBox_ControllerTests {
         }
     }
 
+    @Test func padsThatSetAPlaceLookDifferentFromPadsThatSteer() {
+        func style(_ binding: AxisBinding, _ swipe: AxisSwipeStyle?) -> AxisPadStyle {
+            .init(.init(id: "pad", binding: binding, instruction: "DRAG", swipe: swipe))
+        }
+        #expect(style(.horizontal, nil) == .track, "Four-Way Pong")
+        #expect(style(.twoDimensional, .relative) == .arena, "Last Light")
+        #expect(style(.twoDimensional, .heading) == .direction)
+    }
+
     @Test func thumbStickCentersWhereTheThumbLandsAndKeepsDiagonalsEven() {
         var stick = ThumbStickTracker()
         let landed = stick.update(to: CGPoint(x: 20, y: 200))

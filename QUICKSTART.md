@@ -48,7 +48,8 @@ Facts worth knowing before you start:
 - **Phone controls:** touch by default. Controller Settings (or the in-game chip) switches arrow pads and
   drag pads to a swipe (trackpad) style; calibrated motion is also optional.
 - **Thumb stick:** Bumper Brawl, Paint Rush, Hot Fuse, and Cash Chase steer with a stick centered wherever
-  your thumb lands on the pad. Let go to stop. In Pong and Last Light the pad sets where you are instead.
+  your thumb lands on the pad. Let go to stop. In Pong and Last Light the pad sets where you are instead,
+  so it looks like a paddle track or a small arena.
 - **No encryption and no join code.** Anyone on the same LAN who has the app can join your party. Use a
   network you trust; don't run this on conference Wi-Fi.
 
