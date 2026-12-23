@@ -1,3 +1,4 @@
+import Foundation
 import PartyBoxCore
 import PartyNet
 import Testing
@@ -6,6 +7,29 @@ import Testing
 @Suite("Cash Chase")
 struct CashChaseTests {
     private let ids = [PlayerID(0), PlayerID(1)]
+
+    @Test func cameraFollowsSoloAndKeepsDistantRespawnsBelowTheHUD() {
+        var camera = ChaseCamera()
+        let size = CGSize(width: 1920, height: 1080)
+        camera.update(points: [.zero], size: size, delta: 0)
+        let close = camera.zoom
+        #expect(close > 2)
+        #expect(camera.cashGuide(bills: [.zero], size: size) == nil)
+        #expect(camera.cashGuide(bills: [.init(x: 540, y: 330)], size: size) != nil)
+        let corners = [-584.0, 584].flatMap { x in
+            [-374.0, 374].map { ChaseCity.screen(.init(x: x, y: $0)) }
+        }
+        for viewport in [size, CGSize(width: 1000, height: 800), CGSize(width: 2300, height: 900)] {
+            camera.update(points: corners, size: viewport, delta: 1.0 / 60)
+            let scale = min(viewport.width / 1920, viewport.height / 1080)
+            #expect(camera.zoom < close)
+            for corner in corners {
+                let p = camera.origin + corner * camera.zoom
+                #expect(p.x > 0 && p.x < viewport.width)
+                #expect(p.y > 0 && p.y < viewport.height - 110 * scale)
+            }
+        }
+    }
 
     @Test func steeringMatchesTheProjectedStreets() {
         for input in [ArcadeVector(x: 1, y: 0), .init(x: 0, y: -1), .init(angle: 2.4)] {

@@ -32,7 +32,7 @@ struct CashChaseGame: PartyGame {
                 title: descriptor.title,
                 supportsMotion: descriptor.supportsMotion,
                 controls: Self.controls,
-                showsBorder: false
+                fullScreen: true
             ),
             context: context,
             simulation: CashChaseSimulation(players: context.participants.map(\.player.id), seed: context.seed),

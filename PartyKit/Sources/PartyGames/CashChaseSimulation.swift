@@ -6,8 +6,8 @@ import PartyNet
 /// Ground coordinates are centered on the district. Only the camera and
 /// controller axes use the rotated, foreshortened TV coordinate system.
 enum ChaseCity {
-    static let angle = 0.24
-    static let tilt = 0.81
+    static let angle = 0.59
+    static let tilt = 0.68
     static let columns = [-540.0, -270, 0, 270, 540]
     static let rows = [-330.0, -110, 110, 330]
     static let crossings = rows.flatMap { y in columns.map { ArcadeVector(x: $0, y: y) } }

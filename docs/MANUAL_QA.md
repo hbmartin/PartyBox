@@ -219,6 +219,7 @@ motion in PartyPad settings.
 | GAME-05 | Last Light | Drag, swipe, or motion movement is responsive and speed-capped (no teleporting). Rain, sweepers (from 15s), and seekers (from 30s) are telegraphed before they can hit. The final winner is correct. |
 | GAME-06 | Bumper Brawl and Hot Fuse | Steer and DASH with two fingers. DASH fires on touch-down and follows the direction the phone held at that instant. Ring-outs, KO credit, bomb passing, tag-back immunity, and fuse booms are consistent on TV and phones. Solo shows drones. |
 | GAME-07 | Paint Rush, Sky Hop, and Cash Chase | Paint coverage and the percentage bar agree. FLAP feels immediate and crashes eliminate. Cash Chase awards each bill once. Check pursuit, cash loss, protected respawn, and a shared score tie at 60 seconds. |
+| GAME-07a | Cash Chase camera | Drive solo, then spread eight cars across opposite corners. The city fills the screen and the camera keeps drivers below the scores, including after a capture. Resize the Mac window and verify that pointing right still drives right. |
 | GAME-08 | Results and rematch | `NEXT MATCH` starts a clean rematch with the same roster. Scores, lives, and temporary effects do not leak from the prior round. |
 | GAME-09 | Results and menu | `GAME MENU` returns all devices to the menu. No phone remains stuck in the previous control layout. |
 | GAME-10 | No early exit | During a running match, verify the intentional lack of a quit action. Back/Menu input must not leave some devices in a different state. |
