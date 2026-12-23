@@ -150,3 +150,38 @@ import Testing
     }
     #expect(!guest(.lobby).captainStarts)
 }
+
+@Test func readyPhonesLearnTheCaptainMustStartACupWithAnEarlierMajority() {
+    let games = (0..<3).map {
+        GameDescriptor(id: String($0), title: "Game", summary: "", minimumPlayers: 1, maximumPlayers: 8)
+    }
+    let members = (0..<4).map { index in
+        HostMember(
+            player: PlayerInfo(id: PlayerID(UInt8(index)), displayName: "P", colorHex: "#112233"),
+            controllerID: ControllerID(rawValue: fixtureID(index + 10)),
+            admissionID: fixtureID(index + 20), connectionID: fixtureID(index + 30)
+        )
+    }
+    var flow = PartyNavigation()
+    flow.roster.apply(MembershipCommit(revision: 1, previous: [], members: members))
+    flow.phase = .cupSetup
+    var series = MatchSeries()
+    for game in games { series.toggle(game) }
+    func status(_ guest: UInt8, ready: Set<PlayerID>) -> PartyControlStatus {
+        flow.readyPlayerIDs = ready
+        // Entry 3 starts the Cup.
+        return PartyProjection(flow: flow, series: series, games: games, cupSetupSelection: 3)
+            .controlStatus(for: PlayerID(guest))
+    }
+    // The captain and one guest are two of the three votes needed, so another vote starts the Cup.
+    let waiting = status(1, ready: [PlayerID(1)])
+    #expect(waiting.isReady && waiting.readyCount < waiting.requiredReadyCount)
+    #expect(!waiting.captainStarts)
+
+    let majority: Set<PlayerID> = [PlayerID(1), PlayerID(2)]
+    let ready = status(1, ready: majority)
+    #expect(ready.captainStarts)
+    // The remaining guest can still start the Cup by voting.
+    let undecided = status(3, ready: majority)
+    #expect(undecided.canToggleReady && !undecided.captainStarts)
+}
