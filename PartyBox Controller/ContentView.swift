@@ -1174,9 +1174,7 @@ private struct ControlStatusView: View {
             if status.requiredReadyCount > 1 {
                 Text("READY \(status.readyCount)/\(status.requiredReadyCount)")
                 if !status.isCaptain {
-                    Text(status.canToggleReady
-                         ? (status.isReady ? "YOU’RE READY" : "TAP READY TO VOTE")
-                         : "WAITING FOR CAPTAIN")
+                    Text(memberPrompt)
                 }
             }
         }
@@ -1184,6 +1182,14 @@ private struct ControlStatusView: View {
         .foregroundStyle(status.isCaptain ? .yellow : .white.opacity(0.62))
         .multilineTextAlignment(.center)
         .accessibilityIdentifier("controller.control.status")
+    }
+
+    private var memberPrompt: String {
+        guard status.canToggleReady else { return "WAITING FOR CAPTAIN" }
+        if status.captainStarts {
+            return status.isReady ? "YOU’RE READY  •  CAPTAIN STARTS" : "TAP READY TO TELL THE CAPTAIN"
+        }
+        return status.isReady ? "YOU’RE READY" : "TAP READY TO VOTE"
     }
 }
 

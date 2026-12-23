@@ -210,7 +210,9 @@ public struct PartyProjection: Sendable {
             requiredReadyCount: requiredReadyCount,
             canToggleReady: playerID != captainID && canToggleReadiness && players.contains {
                 $0.id == playerID && $0.kind == .human && $0.isConnected
-            }
+            },
+            captainStarts: canToggleReadiness
+                && !flow.majorityStarts(menuLayout: menuLayout, cupSetupSelection: cupSetupSelection)
         )
     }
 

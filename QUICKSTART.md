@@ -451,15 +451,19 @@ start **ON DECK** and take over a paddle when its player is knocked out.
 
 The captain taps **OPEN GAME MENU** (or you press Select on the remote / Return on the Mac).
 The crown identifies the captain; other phones ready up instead of changing shared navigation.
+**READY** tells the captain who wants to play. It never starts a Free Play game by itself.
 
 ✅ TV: **GAME SELECT** with eight games, **PARTY CUP**, and **HISTORY & LEADERBOARD**.
 ✅ Every phone switches to the menu layout: the game name plus **▲ ▼**, **SELECT**, **BACK**.
 
 ### Step 8 — Start the match
 
-Pick a game and complete the ready check, then tap **SELECT**. For Party Cup, the captain first chooses
-three distinct games. Placement points carry through all three events. A player who forfeits earns
-zero points and no win for that event and keeps points from earlier events.
+Pick a game, then the captain taps **SELECT** (or you press Select on the remote / Return on the Mac).
+
+For Party Cup, the captain first chooses three distinct games, then moves to **START PARTY CUP**. If a
+majority is already ready, tap **SELECT** to start. Otherwise the Cup starts when enough phones tap
+**READY**. Placement points carry through all three events. A player who forfeits earns zero points and
+no win for that event and keeps points from earlier events.
 
 The TV and phone controls depend on the selected game:
 
@@ -522,10 +526,11 @@ Last player standing wins.
 
 ✅ TV: **ROUND COMPLETE**, then `P<n> <NAME> WINS`, subtitle `Select to play again`,
 and the controls hint `SELECT: NEXT MATCH • MENU/ESC: GAME SELECT`.
-✅ Phones: the same title with **NEXT MATCH** and **GAME MENU** buttons.
+✅ Captain's phone: the same title with **NEXT MATCH** and **GAME MENU** buttons.
 
-Press **NEXT MATCH** for a rematch. In a Party Cup, the standings screen instead advances the room to
-the next selected event after everyone completes the ready check.
+The captain presses **NEXT MATCH** for a rematch or **GAME MENU** to pick something else. Other phones
+show **READY**, which can't start a match while the captain is choosing. In a Party Cup, the standings
+screen instead advances the room to the next selected event once a majority is ready.
 
 If only one player was in the match, you get **PRACTICE COMPLETE** with your rally count instead.
 
