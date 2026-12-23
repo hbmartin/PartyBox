@@ -222,7 +222,8 @@ final class CashChaseRenderer: ArcadeRenderer {
             cruisers.append(vehicle(color: .partyHex("#17212B"), police: true))
         }
         for (car, cop) in zip(cruisers, simulation.police) {
-            car.position(at: scene.point(cop.position), velocity: cop.velocity)
+            // A stunned cruiser rolls backwards, so keep the heading it crashed with.
+            car.position(at: scene.point(cop.position), velocity: cop.stun > 0 ? .zero : cop.velocity)
             if trails && cop.stun > 0 { smoke(at: cop.position) }
         }
         for (car, driver) in zip(cars, simulation.drivers) {
