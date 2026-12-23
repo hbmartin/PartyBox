@@ -1207,6 +1207,27 @@ struct PartyBox_ControllerTests {
         #expect(right.x == 1, "The far side of the pad works too")
     }
 
+    @Test func thumbStickKeepsItsHeadingAllTheWayToTheScreenEdge() {
+        let screen = CGRect(x: 0, y: 0, width: 393, height: 852)
+        var stick = ThumbStickTracker()
+        _ = stick.update(to: CGPoint(x: 24, y: 400), screen: screen)
+        for travel in [8.0, 16, 23] {
+            let aim = stick.update(to: CGPoint(x: 24 - travel, y: 400 - travel), screen: screen)
+            #expect(abs(aim.x + aim.y) < 0.000_1, "A straight diagonal does not bend")
+        }
+    }
+
+    @Test func thumbStickReachesFullStrengthAfterItsCenterTrailsToTheScreenEdge() throws {
+        let screen = CGRect(x: 0, y: 0, width: 393, height: 852)
+        var stick = ThumbStickTracker()
+        _ = stick.update(to: CGPoint(x: 30, y: 300), screen: screen)
+        _ = stick.update(to: CGPoint(x: 8, y: 520), screen: screen)
+        let center = try #require(stick.center)
+        #expect(center.x < 15, "The long drag carried the center beside the edge")
+        let outward = stick.update(to: CGPoint(x: 2, y: center.y), screen: screen)
+        #expect(outward.x == -1 && outward.y == 0)
+    }
+
     @Test func touchStyleAppliesToDirectionPadsAndSteeringSurfaces() {
         let pad = ControllerScreen(accessibilityID: "pad", accentColorHex: "#32E6FF", components: [
             .directionPad(.init(id: "snake.direction", instruction: "TURN")),
