@@ -169,6 +169,24 @@ final class PartyBox_ControllerUITests: XCTestCase {
     }
 
     @MainActor
+    func testThumbStickReturnsToNeutralWhilePositionPadsStayPut() {
+        for (scenario, identifier, recenters) in [("paint-rush", "paint.steer", true), ("last-light", "light.steer", false)] {
+            let app = launch(scenario: scenario)
+            defer { app.terminate() }
+            let pad = element(identifier, in: app)
+            XCTAssertTrue(pad.waitForExistence(timeout: 5))
+            let center = pad.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            center.press(forDuration: 0.05, thenDragTo: center.withOffset(CGVector(dx: 80, dy: 0)))
+            let value = pad.value as? String
+            if recenters {
+                XCTAssertEqual(value, "0.000, 0.000")
+            } else {
+                XCTAssertNotEqual(value, "0.000, 0.000")
+            }
+        }
+    }
+
+    @MainActor
     func testCaptainLobbyBotAndMarkControls() {
         let app = launch(scenario: "lobby")
         defer { app.terminate() }

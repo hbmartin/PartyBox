@@ -47,6 +47,9 @@ public enum AxisBinding: String, Codable, Sendable {
 }
 
 /// How a drag surface behaves when the phone's swipe (trackpad) touch style is on.
+/// It also tells the default touch style what the axis means: `.heading` steers a
+/// direction with a thumb stick that recenters on release, and anything else sets
+/// a place on the pad that stays put.
 public enum AxisSwipeStyle: String, Codable, Sendable {
     /// Finger movement nudges the stick like a trackpad cursor, so lifting and
     /// re-placing a finger never jumps the stick.
@@ -60,7 +63,7 @@ public struct AxisSurfaceComponent: Codable, Equatable, Sendable {
     public let id: String
     public let binding: AxisBinding
     public let instruction: String
-    /// Swipe-mode hint. `nil` means `.relative`; omitted from the wire when nil.
+    /// Touch hint. `nil` means `.relative`; omitted from the wire when nil.
     public let swipe: AxisSwipeStyle?
 
     public init(id: String, binding: AxisBinding, instruction: String, swipe: AxisSwipeStyle? = nil) {

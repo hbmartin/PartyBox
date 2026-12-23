@@ -619,9 +619,10 @@ private struct AxisSurface: View {
     @Bindable var coordinator: ControllerCoordinator
     @State private var lastLocation: CGPoint?
     @State private var heading = SwipeGestureInterpreter.HeadingTracker()
+    @State private var stick = ThumbStickTracker()
 
-    private var swipeStyle: AxisSwipeStyle? {
-        coordinator.swipeControlsEnabled ? (component.swipe ?? .relative) : nil
+    private var behavior: AxisTouchBehavior {
+        .init(swipe: component.swipe, swipeControlsEnabled: coordinator.swipeControlsEnabled)
     }
 
     var body: some View {
@@ -633,20 +634,17 @@ private struct AxisSurface: View {
                 let knobRadius = knobDiameter / 2
                 ZStack {
                     RoundedRectangle(cornerRadius: 28).fill(.white.opacity(0.1))
-                    ZStack {
-                        Circle().fill(accent).frame(width: knobDiameter, height: knobDiameter).shadow(color: accent, radius: 20)
-                        if let player = coordinator.currentPlayer {
-                            Image(systemName: player.mark.systemImageName)
-                                .font(.title2.weight(.black))
-                                .foregroundStyle(.black.opacity(0.8))
-                        }
-                    }
-                        .position(
+                    if behavior == .thumbStick, !coordinator.usesMotionSteering {
+                        thumbStick(restingAt: CGPoint(x: width / 2, y: height / 2))
+                            .clipShape(RoundedRectangle(cornerRadius: 28))
+                    } else {
+                        knob.position(
                             x: (CGFloat(coordinator.client.inputAxisX) + 1) * 0.5 * max(width - knobDiameter, 0) + knobRadius,
                             y: component.binding == .twoDimensional
                                 ? (1 - CGFloat(coordinator.client.inputAxisY)) * 0.5 * max(height - knobDiameter, 0) + knobRadius
                                 : height / 2
                         )
+                    }
                 }
                 .contentShape(Rectangle())
                 .overlay {
@@ -655,18 +653,21 @@ private struct AxisSurface: View {
                         case .began:
                             lastLocation = nil
                             _ = heading.end()
+                            stick.end()
                             updateAxes(at: location, width: width, height: height)
                         case .moved:
                             updateAxes(at: location, width: width, height: height)
                         case .ended:
                             lastLocation = nil
                             let tapped = heading.end()
-                            if swipeStyle == .heading, tapped {
+                            if behavior == .heading, tapped {
                                 coordinator.setTouchAxes(axisX: 0, axisY: 0)
                             }
+                            releaseStick()
                         case .cancelled:
                             lastLocation = nil
                             _ = heading.end()
+                            releaseStick()
                         }
                     }
                 }
@@ -678,14 +679,51 @@ private struct AxisSurface: View {
         }
     }
 
+    private var knob: some View {
+        ZStack {
+            Circle().fill(accent)
+                .frame(width: AxisSurfaceGeometry.knobDiameter, height: AxisSurfaceGeometry.knobDiameter)
+                .shadow(color: accent, radius: 20)
+            if let player = coordinator.currentPlayer {
+                Image(systemName: player.mark.systemImageName)
+                    .font(.title2.weight(.black))
+                    .foregroundStyle(.black.opacity(0.8))
+            }
+        }
+    }
+
+    /// A ring marks the stick's center, which follows the thumb while it is down.
+    private func thumbStick(restingAt resting: CGPoint) -> some View {
+        let radius = ThumbStickTracker.radius
+        let center = stick.center ?? resting
+        return ZStack {
+            Circle().strokeBorder(.white.opacity(0.3), lineWidth: 3)
+                .frame(width: radius * 2, height: radius * 2)
+                .position(center)
+            knob.position(
+                x: center.x + CGFloat(coordinator.client.inputAxisX) * radius,
+                y: center.y - CGFloat(coordinator.client.inputAxisY) * radius
+            )
+        }
+    }
+
+    private func releaseStick() {
+        stick.end()
+        guard behavior == .thumbStick else { return }
+        coordinator.setTouchAxes(axisX: 0, axisY: 0)
+    }
+
     private func updateAxes(at location: CGPoint, width: CGFloat, height: CGFloat) {
         let twoDimensional = component.binding == .twoDimensional
-        switch swipeStyle {
-        case nil:
+        switch behavior {
+        case .absolute:
             let x = AxisSurfaceGeometry.normalizedCoordinate(location: location.x, extent: width)
             let y = twoDimensional
                 ? -AxisSurfaceGeometry.normalizedCoordinate(location: location.y, extent: height) : 0
             coordinator.setTouchAxes(axisX: x, axisY: y)
+        case .thumbStick:
+            let aim = stick.update(to: location)
+            coordinator.setTouchAxes(axisX: aim.x, axisY: twoDimensional ? aim.y : 0)
         case .relative:
             defer { lastLocation = location }
             guard let previous = lastLocation else { return }
@@ -710,8 +748,9 @@ private struct AxisSurface: View {
 extension AxisSurface {
     fileprivate var instruction: String {
         if coordinator.usesMotionSteering { return "TILT TO STEER" }
-        switch swipeStyle {
-        case nil: return component.instruction
+        switch behavior {
+        case .absolute: return component.instruction
+        case .thumbStick: return "DRAG TO STEER  •  LET GO TO STOP"
         case .relative: return "SWIPE TO NUDGE  •  LIFT AND SWIPE AGAIN"
         case .heading: return "SWIPE THE WAY TO GO  •  TAP TO STOP"
         }
@@ -1099,7 +1138,7 @@ private struct ControllerSettingsView: View {
                         Text("Swipe (trackpad)").tag(true)
                     }
                     .accessibilityIdentifier("controller.settings.touchStyle")
-                    Text("Swipe turns arrow pads into a swipe pad, and drag pads move like a trackpad instead of jumping to your finger.")
+                    Text("Swipe turns arrow pads into a swipe pad. Pong and Last Light move like a trackpad, and in the other steering games you keep going the way you swiped until you tap.")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("CALIBRATE CURRENT POSITION") { coordinator.calibrateMotion() }
                         .disabled(!coordinator.motionControlEnabled || !coordinator.canCalibrateMotion)
