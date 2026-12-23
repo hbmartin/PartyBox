@@ -77,18 +77,35 @@ extension NetworkIntegrationTests {
     }
 
     private actor StalledDatagrams {
+      private let honorsCancellation: Bool
       private var pending: [UInt32: CheckedContinuation<Void, Never>] = [:]
       private var open = false
       private(set) var sockets: [UInt32: ObjectIdentifier] = [:]
       private(set) var cancelled: Set<UInt32> = []
 
+      init(honorsCancellation: Bool = false) {
+        self.honorsCancellation = honorsCancellation
+      }
+
+      func hold(_ sequence: UInt32) async {
+        guard !open else { return }
+        await withCheckedContinuation { pending[sequence] = $0 }
+      }
+
+      func isHolding(_ sequence: UInt32) -> Bool { pending[sequence] != nil }
+
       func send(_ connection: NetworkConnection<UDP>, _ data: Data) async throws {
         let frame = try #require(InputFrame(data: data))
         sockets[frame.sequence] = ObjectIdentifier(connection)
         guard !open else { return }
-        // Model a sender that reports success even after cancellation.
-        await withCheckedContinuation { pending[frame.sequence] = $0 }
+        // By default, model a sender that reports success even after cancellation.
+        await withTaskCancellationHandler {
+          await hold(frame.sequence)
+        } onCancel: { [honorsCancellation] in
+          if honorsCancellation { Task { await self.release(frame.sequence) } }
+        }
         if Task.isCancelled { cancelled.insert(frame.sequence) }
+        if honorsCancellation { try Task.checkCancellation() }
       }
 
       func release(_ sequence: UInt32) {
@@ -1128,6 +1145,73 @@ extension NetworkIntegrationTests {
       #expect(await acknowledgmentWrite.count == 2)
     }
 
+    @Test func rotatedClientSocketsDoNotExhaustTheHostUDPHandlers() async throws {
+      let inputs = InputStore()
+      let transport = HostTransport(inputs: inputs)
+      try await withAsyncCleanup {
+        let stream = transport.eventStream(onOverflow: {})
+        let tcpPort = try await transport.start(hostName: "Rotation Host", hostInstanceID: UUID())
+        let udpPort = try #require(await transport.udpPort)
+        var events = stream.makeAsyncIterator()
+
+        var controls: [ClientControlConnection] = []
+        for player in 0..<2 {
+          let control = ClientControlConnection(
+            to: .hostPort(host: "127.0.0.1", port: try #require(.init(rawValue: tcpPort))),
+            using: .parameters { clientControlStack() }.peerToPeerIncluded(false)
+          )
+          try await control.send(.hello(Hello(controllerID: ControllerID(), displayName: "Rotation")))
+          guard case .hello(let connectionID, _) = await events.next() else {
+            Issue.record("Expected the transport to receive the controller hello")
+            return
+          }
+          #expect(await transport.respond(
+            to: connectionID,
+            with: .accept(Welcome(
+              player: PlayerInfo(id: PlayerID(UInt8(player)), displayName: "Rotation", colorHex: "#32E6FF"),
+              udpPort: udpPort, sessionToken: UInt64(player + 1),
+              hostName: "Rotation Host", hostInstanceID: UUID()
+            ))
+          ))
+          _ = try await control.receive().content
+          controls.append(control)
+        }
+
+        func sendOnNewSocket(token: UInt64, sequence: UInt32) async throws -> NetworkConnection<UDP> {
+          let socket = NetworkConnection<UDP>(
+            to: .hostPort(host: "127.0.0.1", port: try #require(.init(rawValue: udpPort))),
+            using: .parameters { UDP() }.peerToPeerIncluded(false)
+          )
+          try await socket.send(
+            InputFrame(token: token, sequence: sequence, clientTimeMs: 0, axisX: 0, axisY: 0).encode()
+          )
+          try await waitUntilAsync {
+            inputs.snapshot()[PlayerID(UInt8(token - 1))]?.sequence == sequence
+          }
+          return socket
+        }
+
+        // More sockets than the whole host allows, all well inside the idle timeout.
+        var sockets: [NetworkConnection<UDP>] = []
+        for sequence in 0..<UInt32(PartyNetConstants.maximumControllers * 4 + 1) {
+          sockets.append(try await sendOnNewSocket(token: 1, sequence: sequence))
+        }
+        #expect(await transport.udpHandlerCountForTesting == 2)
+
+        // Another controller still gets a flow, and the newest rotated socket stays usable.
+        sockets.append(try await sendOnNewSocket(token: 2, sequence: 0))
+        let newest = try #require(sockets.dropLast().last)
+        try await newest.send(
+          InputFrame(token: 1, sequence: 100, clientTimeMs: 0, axisX: 0, axisY: 0).encode()
+        )
+        try await waitUntilAsync { inputs.snapshot()[PlayerID(0)]?.sequence == 100 }
+        #expect(await transport.udpHandlerCountForTesting == 3)
+        withExtendedLifetime((controls, sockets)) {}
+      } cleanup: {
+        await transport.stop()
+      }
+    }
+
     @Test func terminalHostWriteErrorImmediatelyRetiresTheConnection() async throws {
       let writeFault = WriteFault()
       let transport = HostTransport(
@@ -1477,6 +1561,188 @@ extension NetworkIntegrationTests {
       }
     }
 
+    @Test func newSessionUsesTCPAtOnceWhileEarlierSendsHoldBothUDPSlots() async throws {
+      let clock = ManualTestClock()
+      let datagrams = StalledDatagrams()
+      let fallback = WriteProbe()
+      let interval = Duration.milliseconds(16)
+      try await withAsyncCleanup {
+        try await withWelcomedTransport(
+          displayName: "Full Slots", clock: clock, inputSendInterval: interval,
+          datagramSender: { try await datagrams.send($0, $1) },
+          controlSender: { connection, message in
+            if case .input = message { await fallback.markStarted() }
+            try await connection.send(message)
+          }
+        ) { transport, firstID in
+          func tick(_ milliseconds: Int) async throws {
+            try await clock.waitForSleep(until: clock.now.advanced(by: interval))
+            clock.advance(to: clock.now.advanced(by: .milliseconds(milliseconds)))
+            try await clock.waitForSleep(until: clock.now.advanced(by: interval))
+          }
+
+          // The first session leaves datagrams 0 and 2 in sends that ignore cancellation.
+          try await tick(16)
+          try await waitUntilAsync { await datagrams.sockets[0] != nil }
+          try await tick(984)
+          try await tick(16)
+          try await waitUntilAsync { await datagrams.sockets[2] != nil }
+          await transport.disconnect(connectionID: firstID, sendLeave: false)
+          #expect(await transport.outstandingUDPWrites == 2)
+          let earlier = await fallback.count
+
+          // Move the clock so the old session's sleep cannot be mistaken for the new one's.
+          clock.advance(to: clock.now.advanced(by: .milliseconds(1)))
+          try await withWelcomingServer { target in
+            let connectionID = try await welcome(transport, to: target, displayName: "Full Slots")
+            try await tick(16)
+            #expect(await fallback.count == earlier + 1)
+            #expect(await transport.inputSequenceForTesting(connectionID: connectionID) == 1)
+
+            // A free slot starts a probe. TCP continues until that probe returns and is acknowledged.
+            await datagrams.release(0)
+            try await waitUntilAsync { await transport.outstandingUDPWrites == 1 }
+            try await tick(48)
+            try await waitUntilAsync { await datagrams.sockets[1] != nil }
+            #expect(await fallback.count == earlier + 2)
+            await datagrams.release(1)
+            try await waitUntilAsync { await transport.outstandingUDPWrites == 1 }
+            try await tick(48)
+            #expect(await fallback.count == earlier + 3)
+            await transport.acknowledgeUDP(sequence: 1, connectionID: connectionID)
+            try await tick(48)
+            #expect(await fallback.count == earlier + 3)
+          }
+        }
+      } cleanup: {
+        await datagrams.releaseAll()
+      }
+    }
+
+    @Test(arguments: [false, true])
+    func acknowledgedDatagramWhoseSendNeverReturnsSettlesIntoTCP(honorsCancellation: Bool) async throws {
+      let clock = ManualTestClock()
+      let datagrams = StalledDatagrams(honorsCancellation: honorsCancellation)
+      let fallback = WriteProbe()
+      let interval = Duration.milliseconds(16)
+      try await withAsyncCleanup {
+        try await withWelcomedTransport(
+          displayName: "Acknowledged Stall", clock: clock, inputSendInterval: interval,
+          datagramSender: { try await datagrams.send($0, $1) },
+          controlSender: { connection, message in
+            if case .input = message { await fallback.markStarted() }
+            try await connection.send(message)
+          }
+        ) { transport, connectionID in
+          var acknowledged: Set<UInt32> = []
+          func tick(_ count: Int) async throws {
+            for _ in 0..<count {
+              try await clock.waitForSleep(until: clock.now.advanced(by: interval))
+              clock.advance(to: clock.now.advanced(by: interval))
+              try await clock.waitForSleep(until: clock.now.advanced(by: interval))
+              // Every reserved sequence that did not go over TCP must reach the datagram sender.
+              let reserved = try #require(await transport.inputSequenceForTesting(connectionID: connectionID))
+              let datagramCount = Int(reserved) - (await fallback.count)
+              try await waitUntilAsync { await datagrams.sockets.count == datagramCount }
+              for sequence in await datagrams.sockets.keys where acknowledged.insert(sequence).inserted {
+                await transport.acknowledgeUDP(sequence: sequence, connectionID: connectionID)
+              }
+            }
+          }
+
+          // The host acknowledges every datagram at once, but no send returns.
+          try await tick(62)
+          #expect(await fallback.count == 0)
+          // Two seconds at the 33 ms fallback interval is one TCP write every third tick.
+          try await tick(126)
+          #expect(await fallback.count == 42)
+
+          // Sends that return again restore UDP.
+          await datagrams.releaseAll()
+          try await waitUntilAsync { await transport.outstandingUDPWrites == 0 }
+          try await tick(14)
+          let restored = await fallback.count
+          try await tick(14)
+          #expect(await fallback.count == restored)
+        }
+      } cleanup: {
+        await datagrams.releaseAll()
+      }
+    }
+
+    @Test func acknowledgmentBeforeTheSendReturnsStillCounts() async throws {
+      let clock = ManualTestClock()
+      let datagrams = StalledDatagrams()
+      let fallback = WriteProbe()
+      let interval = Duration.milliseconds(16)
+      try await withAsyncCleanup {
+        try await withWelcomedTransport(
+          displayName: "Early Acknowledgment", clock: clock, inputSendInterval: interval,
+          datagramSender: { try await datagrams.send($0, $1) },
+          controlSender: { connection, message in
+            if case .input = message { await fallback.markStarted() }
+            try await connection.send(message)
+          }
+        ) { transport, connectionID in
+          let start = clock.now
+          func tick(_ milliseconds: Int) async throws {
+            try await clock.waitForSleep(until: clock.now.advanced(by: interval))
+            clock.advance(to: start.advanced(by: .milliseconds(milliseconds)))
+            try await clock.waitForSleep(until: clock.now.advanced(by: interval))
+          }
+
+          // Loopback can deliver the acknowledgment before the send returns.
+          try await tick(900)
+          try await waitUntilAsync { await datagrams.sockets[0] != nil }
+          await transport.acknowledgeUDP(sequence: 0, connectionID: connectionID)
+          await datagrams.release(0)
+          try await waitUntilAsync { await transport.outstandingUDPWrites == 0 }
+
+          // Without that acknowledgment the initial one-second deadline would start fallback here.
+          try await tick(1050)
+          #expect(await fallback.count == 0)
+        }
+      } cleanup: {
+        await datagrams.releaseAll()
+      }
+    }
+
+    @Test func expiredEarlyAcknowledgmentDoesNotRestoreUDP() async throws {
+      let clock = ManualTestClock()
+      let datagrams = StalledDatagrams()
+      let fallback = StalledDatagrams()
+      let interval = Duration.milliseconds(16)
+      try await withAsyncCleanup {
+        try await withWelcomedTransport(
+          displayName: "Expired Acknowledgment", clock: clock, inputSendInterval: interval,
+          datagramSender: { try await datagrams.send($0, $1) },
+          controlSender: { connection, message in
+            // Holding the TCP write stops the input loop from checking the deadline again.
+            if case .input(let frame) = message { await fallback.hold(frame.sequence) }
+            try await connection.send(message)
+          }
+        ) { transport, connectionID in
+          let start = clock.now
+          try await clock.waitForSleep(until: start.advanced(by: interval))
+          clock.advance(to: start.advanced(by: interval))
+          try await waitUntilAsync { await datagrams.isHolding(0) }
+          await transport.acknowledgeUDP(sequence: 0, connectionID: connectionID)
+          try await clock.waitForSleep(until: clock.now.advanced(by: interval))
+          clock.advance(to: start.advanced(by: PartyNetConstants.udpReadyTimeout))
+          try await waitUntilAsync { await fallback.isHolding(1) }
+          #expect(await transport.usesTCPFallbackForTesting(connectionID: connectionID) == true)
+
+          clock.advance(to: start.advanced(by: .milliseconds(1_050)))
+          await datagrams.release(0)
+          try await waitUntilAsync { await transport.outstandingUDPWrites == 0 }
+          #expect(await transport.usesTCPFallbackForTesting(connectionID: connectionID) == true)
+        }
+      } cleanup: {
+        await datagrams.releaseAll()
+        await fallback.releaseAll()
+      }
+    }
+
     @Test func nonterminalTCPInputWriteErrorDoesNotStopTheInputLoop() async throws {
       let clock = ManualTestClock()
       let failedInput = WriteProbe()
@@ -1560,6 +1826,24 @@ extension NetworkIntegrationTests {
       controlSender: @escaping ClientControlSender,
       operation: (ClientTransport, UUID) async throws -> Void
     ) async throws {
+      try await withWelcomingServer { target in
+        let transport = withDependencies {
+          $0.continuousClock = clock
+        } operation: {
+          ClientTransport(
+            inputSendInterval: inputSendInterval, datagramSender: datagramSender, controlSender: controlSender
+          )
+        }
+        try await withAsyncCleanup {
+          let connectionID = try await welcome(transport, to: target, displayName: displayName)
+          try await operation(transport, connectionID)
+        } cleanup: {
+          await transport.stop()
+        }
+      }
+    }
+
+    private func withWelcomingServer(_ operation: (DiscoveredHost) async throws -> Void) async throws {
       let parameters = NWParametersBuilder.parameters { hostControlStack() }
         .localEndpoint(.hostPort(host: "127.0.0.1", port: .any))
         .localOnly(true)
@@ -1571,33 +1855,24 @@ extension NetworkIntegrationTests {
       }
       defer { listenerTask.cancel() }
       try await waitUntilAsync { (listener.port?.rawValue ?? 0) != 0 }
-      let target = try DiscoveredHost(
-        host: "127.0.0.1", port: try #require(listener.port?.rawValue)
+      try await operation(DiscoveredHost(host: "127.0.0.1", port: try #require(listener.port?.rawValue)))
+    }
+
+    private func welcome(
+      _ transport: ClientTransport, to target: DiscoveredHost, displayName: String
+    ) async throws -> UUID {
+      let attemptID = UUID()
+      // The real handshake must complete while the policy clock stays at its starting instant.
+      let handshakeDeadline = Task {
+        try await ContinuousClock().sleep(for: PartyNetConstants.helloTimeout)
+        await transport.cancelConnectionAttempt(attemptID)
+      }
+      defer { handshakeDeadline.cancel() }
+      let (connectionID, _) = try await transport.connect(
+        to: target, hello: Hello(controllerID: ControllerID(), displayName: displayName),
+        attemptID: attemptID
       )
-      let transport = withDependencies {
-        $0.continuousClock = clock
-      } operation: {
-        ClientTransport(
-          inputSendInterval: inputSendInterval, datagramSender: datagramSender, controlSender: controlSender
-        )
-      }
-      try await withAsyncCleanup {
-        let attemptID = UUID()
-        // The real handshake must complete while the policy clock stays at its starting instant.
-        let handshakeDeadline = Task {
-          try await ContinuousClock().sleep(for: PartyNetConstants.helloTimeout)
-          await transport.cancelConnectionAttempt(attemptID)
-        }
-        defer { handshakeDeadline.cancel() }
-        let (connectionID, _) = try await transport.connect(
-          to: target, hello: Hello(controllerID: ControllerID(), displayName: displayName),
-          attemptID: attemptID
-        )
-        handshakeDeadline.cancel()
-        try await operation(transport, connectionID)
-      } cleanup: {
-        await transport.stop()
-      }
+      return connectionID
     }
 
     private func waitUntil(
