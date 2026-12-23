@@ -218,7 +218,7 @@ motion in PartyPad settings.
 | GAME-04 | Snake Pit | Arrow taps and swipe strokes both turn reliably, including an L-shaped stroke producing two turns. Trails persist; crashes, respawn ghosting, and three lives agree on TV and phones; speed visibly increases at 15, 30, and 45 seconds. |
 | GAME-05 | Last Light | Drag, swipe, or motion movement is responsive and speed-capped (no teleporting). Rain, sweepers (from 15s), and seekers (from 30s) are telegraphed before they can hit. The final winner is correct. |
 | GAME-06 | Bumper Brawl and Hot Fuse | Steer and DASH with two fingers. DASH fires on touch-down and follows the direction the phone held at that instant. Ring-outs, KO credit, bomb passing, tag-back immunity, and fuse booms are consistent on TV and phones. Solo shows drones. |
-| GAME-07 | Paint Rush, Sky Hop, and Turbo Loop | Paint coverage and the percentage bar agree. FLAP feels immediate and crashes eliminate. Turbo Loop credits the marked gates in order across the road, and starts its eight-second window at the earliest finish crossing. |
+| GAME-07 | Paint Rush, Sky Hop, and Cash Chase | Paint coverage and the percentage bar agree. FLAP feels immediate and crashes eliminate. Cash Chase awards each bill once. Check pursuit, cash loss, protected respawn, and a shared score tie at 60 seconds. |
 | GAME-08 | Results and rematch | `NEXT MATCH` starts a clean rematch with the same roster. Scores, lives, and temporary effects do not leak from the prior round. |
 | GAME-09 | Results and menu | `GAME MENU` returns all devices to the menu. No phone remains stuck in the previous control layout. |
 | GAME-10 | No early exit | During a running match, verify the intentional lack of a quit action. Back/Menu input must not leave some devices in a different state. |
@@ -319,7 +319,7 @@ motion in PartyPad settings.
 - [ ] **LOAD-01 — Four controllers:** Keep four phones connected for 15 minutes while playing multiple
   games. All inputs remain responsive and no controller changes seats.
 - [ ] **LOAD-02 — Eight controllers:** Join the full room and play at least Snake Pit, Paint Rush,
-  Sky Hop, Turbo Loop, and an eight-player Pong bench match. Monitor latency badges and the host log.
+  Sky Hop, Cash Chase, and an eight-player Pong bench match. Monitor latency badges and the host log.
 - [ ] **LOAD-03 — Simultaneous join:** Have several phones tap the host row at nearly the same time. Each
   receives one unique seat; no duplicate slot or captain appears.
 - [ ] **LOAD-04 — Simultaneous input:** With all controllers connected, continuously manipulate controls

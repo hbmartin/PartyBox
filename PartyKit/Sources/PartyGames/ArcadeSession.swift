@@ -188,6 +188,7 @@ final class ArcadeSession<Renderer: ArcadeRenderer>: PartyGameSession {
         let supportsMotion: Bool
         let controls: [ScreenComponent]
         var introDuration: Double = 1.5
+        var showsBorder = true
     }
 
     private struct BotMemory {
@@ -229,7 +230,8 @@ final class ArcadeSession<Renderer: ArcadeRenderer>: PartyGameSession {
         playerIDs = context.participants.map(\.player.id)
         sampler = ArcadeInputSampler(store: context.inputs, localInputs: context.localInputs)
         introRemaining = max(0, configuration.introDuration)
-        arcadeScene = ArcadeScene(title: configuration.title, players: context.participants.map(\.player))
+        arcadeScene = ArcadeScene(title: configuration.title, players: context.participants.map(\.player),
+                                  showsBorder: configuration.showsBorder)
         renderer.build(in: arcadeScene, simulation: simulation)
         arcadeScene.onFrame = { [weak self] delta in self?.advance(by: delta) }
         refreshHUD()
