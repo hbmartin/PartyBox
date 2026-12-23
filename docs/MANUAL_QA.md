@@ -292,9 +292,9 @@ motion in PartyPad settings.
 - [ ] **CTRL-09 — Accessibility settings:** Check larger text, Bold Text, Increase Contrast, Reduce
   Motion, and VoiceOver on at least one iPhone. Critical actions must remain discoverable and usable.
 - [ ] **CTRL-10 — Thumb stick:** With the default touch style, play Bumper Brawl, Paint Rush, Hot Fuse,
-  and Turbo Loop. Touching the pad does not steer until the thumb travels, and letting go stops steering
-  (pucks and cars still coast). Reversing after a long drag responds at once. Start near each edge of
-  the pad and check that every direction is still usable.
+  and Cash Chase. Touching the pad does not steer until the thumb travels, and letting go stops steering
+  (Bumper Brawl still glides on the ice). Reversing after a long drag responds at once. Start near each
+  edge of the pad and check that every direction is still usable.
 
 ### Reconnection and lifecycle
 
