@@ -5,7 +5,7 @@ import PartySession
 
 struct Pilot {
     let scope = SessionScope(party: fixtureID(1), run: fixtureID(2))
-    let games = ["pong", "sky-hop", "turbo-loop"]
+    let games = ["pong", "sky-hop", "cash-chase"]
     let people = (0..<3).map { index in
         GameParticipant(
             player: PlayerInfo(id: PlayerID(UInt8(index)), displayName: "P\(index)", colorHex: "#32E6FF"),

@@ -1,6 +1,6 @@
 {
   "accentColorHex" : "#32E6FF",
-  "accessibilityID" : "controller.layout.turbo-loop",
+  "accessibilityID" : "controller.layout.cash-chase",
   "components" : [
     {
       "text" : {
@@ -15,9 +15,9 @@
     {
       "text" : {
         "_0" : {
-          "id" : "turbo.rule",
+          "id" : "chase.rule",
           "style" : "caption",
-          "text" : "FIVE LAPS • HIT THE BOOST PADS",
+          "text" : "GRAB CASH • DODGE POLICE • MOST CASH WINS",
           "tint" : "secondary"
         }
       }
@@ -26,7 +26,7 @@
       "axisSurface" : {
         "_0" : {
           "binding" : "twoDimensional",
-          "id" : "turbo.steer",
+          "id" : "chase.steer",
           "instruction" : "POINT WHERE TO DRIVE  •  MOTION OPTIONAL",
           "swipe" : "heading"
         }

@@ -201,9 +201,19 @@ Stop and file a blocker if any step fails.
 - [ ] **NAV-04 — Mixed input sources:** Alternate Siri Remote and captain-phone navigation. Focus and
   selection remain synchronized without double activation.
 - [ ] **NAV-05 — Ready cancellation:** Toggle ready state, back out, and re-enter where the UI permits.
-  The room does not start until the required ready conditions are satisfied.
+  In Free Play, no number of ready phones starts a match; the captain or the TV does.
 - [ ] **NAV-06 — Rapid input:** Send quick direction and Select presses from the remote and phone. The UI
   remains deterministic and does not select an unintended game.
+- [ ] **NAV-07 — Guest ready while the captain chooses:** With two phones, finish a Free Play match. Tap
+  READY on the guest phone from the results screen, and again after the captain opens the game menu.
+  Nothing starts, and the guest phone says the captain starts. Moving to another game clears the ready
+  mark, and only the captain or the TV starts it. Repeat in Party Cup setup with three games picked:
+  the guest’s READY starts the Cup only while the captain is on START PARTY CUP. If the guest was ready
+  before the captain got there, their phone says the captain can start, and the captain’s SELECT starts it.
+  Check that Free Play shows the count alone and Cup shows the required count separately.
+- [ ] **NAV-08 — Captain handoff:** With updated phones and host, disconnect the captain while the
+  next guest taps READY or CANCEL READY. Neither tap starts Free Play. The newly promoted captain
+  can still start with SELECT once the captain controls appear.
 
 ### Game coverage
 
@@ -218,7 +228,8 @@ motion in PartyPad settings.
 | GAME-04 | Snake Pit | Arrow taps and swipe strokes both turn reliably, including an L-shaped stroke producing two turns. Trails persist; crashes, respawn ghosting, and three lives agree on TV and phones; speed visibly increases at 15, 30, and 45 seconds. |
 | GAME-05 | Last Light | Drag, swipe, or motion movement is responsive and speed-capped (no teleporting). Rain, sweepers (from 15s), and seekers (from 30s) are telegraphed before they can hit. The final winner is correct. |
 | GAME-06 | Bumper Brawl and Hot Fuse | Steer and DASH with two fingers. DASH fires on touch-down and follows the direction the phone held at that instant. Ring-outs, KO credit, bomb passing, tag-back immunity, and fuse booms are consistent on TV and phones. Solo shows drones. |
-| GAME-07 | Paint Rush, Sky Hop, and Turbo Loop | Paint coverage and the percentage bar agree. FLAP feels immediate and crashes eliminate. Turbo Loop credits the marked gates in order across the road, and starts its eight-second window at the earliest finish crossing. |
+| GAME-07 | Paint Rush, Sky Hop, and Cash Chase | Paint coverage and the percentage bar agree. FLAP feels immediate and crashes eliminate. Cash Chase awards each bill once. Check pursuit, cash loss, protected respawn, and a shared score tie at 60 seconds. |
+| GAME-07a | Cash Chase camera | Drive solo, then spread eight cars across opposite corners. The city fills the screen and the camera keeps drivers below the scores, including after a capture. Resize the Mac window and verify that pointing right still drives right. |
 | GAME-08 | Results and rematch | `NEXT MATCH` starts a clean rematch with the same roster. Scores, lives, and temporary effects do not leak from the prior round. |
 | GAME-09 | Results and menu | `GAME MENU` returns all devices to the menu. No phone remains stuck in the previous control layout. |
 | GAME-10 | No early exit | During a running match, verify the intentional lack of a quit action. Back/Menu input must not leave some devices in a different state. |
@@ -324,7 +335,7 @@ motion in PartyPad settings.
 - [ ] **LOAD-01 — Four controllers:** Keep four phones connected for 15 minutes while playing multiple
   games. All inputs remain responsive and no controller changes seats.
 - [ ] **LOAD-02 — Eight controllers:** Join the full room and play at least Snake Pit, Paint Rush,
-  Sky Hop, Turbo Loop, and an eight-player Pong bench match. Monitor latency badges and the host log.
+  Sky Hop, Cash Chase, and an eight-player Pong bench match. Monitor latency badges and the host log.
 - [ ] **LOAD-03 — Simultaneous join:** Have several phones tap the host row at nearly the same time. Each
   receives one unique seat; no duplicate slot or captain appears.
 - [ ] **LOAD-04 — Simultaneous input:** With all controllers connected, continuously manipulate controls

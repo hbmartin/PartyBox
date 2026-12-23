@@ -385,6 +385,7 @@ final class ControllerCoordinator {
     }
 
     func sendMenu(_ action: PartyBoxCore.MenuAction) async { await send(.menu(action)) }
+    func sendSelection(_ status: PartyControlStatus) async { await send(status.selectCommand) }
 
     func selectMark(_ mark: PlayerMark) async {
         defaults.set(mark.rawValue, forKey: "partybox.preferredMark")
@@ -768,7 +769,8 @@ final class ControllerCoordinator {
             isCaptain: true,
             isReady: false,
             readyCount: 2,
-            requiredReadyCount: 2
+            requiredReadyCount: 2,
+            readyMode: .freePlay
         )
         let memberControl = PartyControlStatus(
             captainID: currentPlayer.id,
@@ -776,7 +778,9 @@ final class ControllerCoordinator {
             isReady: true,
             readyCount: 2,
             requiredReadyCount: 2,
-            canToggleReady: true
+            canToggleReady: true,
+            captainStarts: true,
+            readyMode: .freePlay
         )
         let captainLobby = LobbyLayout(
             captainID: currentPlayer.id,
@@ -812,16 +816,16 @@ final class ControllerCoordinator {
         case "menu":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: currentPlayer)
             presentation.layout = .menu(.init(
-                items: ["FOUR-WAY PONG", "SNAKE PIT", "LAST LIGHT", "BUMPER BRAWL", "PAINT RUSH", "SKY HOP", "HOT FUSE", "TURBO LOOP", "PARTY CUP", "HISTORY & LEADERBOARD"],
-                details: ["Pong, expanded", "Light cycles", "Dodge the red", "Shrinking ice", "Turf war", "Tap to flap", "Pass the bomb", "Five laps", "Three-event championship", "Your night"],
+                items: ["FOUR-WAY PONG", "SNAKE PIT", "LAST LIGHT", "BUMPER BRAWL", "PAINT RUSH", "SKY HOP", "HOT FUSE", "CASH CHASE", "PARTY CUP", "HISTORY & LEADERBOARD"],
+                details: ["Pong, expanded", "Light cycles", "Dodge the red", "Shrinking ice", "Turf war", "Tap to flap", "Pass the bomb", "Grab cash and dodge police", "Three-event championship", "Your night"],
                 selected: 0,
                 control: captainControl
             ))
         case "menu-member":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: member)
             presentation.layout = .menu(.init(
-                items: ["FOUR-WAY PONG", "SNAKE PIT", "LAST LIGHT", "BUMPER BRAWL", "PAINT RUSH", "SKY HOP", "HOT FUSE", "TURBO LOOP", "PARTY CUP", "HISTORY & LEADERBOARD"],
-                details: ["Pong, expanded", "Light cycles", "Dodge the red", "Shrinking ice", "Turf war", "Tap to flap", "Pass the bomb", "Five laps", "Three-event championship", "Your night"],
+                items: ["FOUR-WAY PONG", "SNAKE PIT", "LAST LIGHT", "BUMPER BRAWL", "PAINT RUSH", "SKY HOP", "HOT FUSE", "CASH CHASE", "PARTY CUP", "HISTORY & LEADERBOARD"],
+                details: ["Pong, expanded", "Light cycles", "Dodge the red", "Shrinking ice", "Turf war", "Tap to flap", "Pass the bomb", "Grab cash and dodge police", "Three-event championship", "Your night"],
                 selected: 0,
                 control: memberControl
             ))
@@ -917,18 +921,18 @@ final class ControllerCoordinator {
                 ]
             )
             presentation.layout = .game(.init(gameID: "hot-fuse", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
-        case "turbo-loop":
+        case "cash-chase":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: currentPlayer)
             let screen = ControllerScreen(
-                accessibilityID: "controller.layout.turbo-loop",
+                accessibilityID: "controller.layout.cash-chase",
                 accentColorHex: currentPlayer.colorHex,
                 requestedInputs: .orientation,
                 components: [
-                    .text(.init(id: "turbo.rule", text: "FIVE LAPS • HIT THE BOOST PADS", style: .caption)),
-                    .axisSurface(.init(id: "turbo.steer", binding: .twoDimensional, instruction: "POINT WHERE TO DRIVE", swipe: .heading)),
+                    .text(.init(id: "chase.rule", text: "GRAB CASH • DODGE POLICE • MOST CASH WINS", style: .caption)),
+                    .axisSurface(.init(id: "chase.steer", binding: .twoDimensional, instruction: "POINT WHERE TO DRIVE", swipe: .heading)),
                 ]
             )
-            presentation.layout = .game(.init(gameID: "turbo-loop", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
+            presentation.layout = .game(.init(gameID: "cash-chase", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
         case "spectator":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: currentPlayer)
             let game = GameDescriptor(id: "pong", title: "Pong", summary: "Winner stays", minimumPlayers: 1, maximumPlayers: 4, modifiers: [

@@ -612,6 +612,10 @@ final class HostCoordinator: DeliveryEndpoint {
         switch command {
         case .lobby(let action): handleLobbyAction(action, from: playerID)
         case .menu(let action): applyMenuAction(action, source: .controller(playerID), now: nil)
+        case .setReady(let ready):
+            // A guest's layout may still be on screen after a captain handoff.
+            guard playerID != captainID, readyPlayerIDs.contains(playerID) != ready else { return }
+            applyMenuAction(.select, source: .controller(playerID), now: nil)
         case .game(let envelope):
             guard let match = gameAdapter.match, participation.allowsGame(
                 envelope.gameID, schema: envelope.schemaVersion, match: match, role: role(for: playerID)
@@ -1264,7 +1268,7 @@ final class HostCoordinator: DeliveryEndpoint {
         switch scenario {
         case "menu": phase = .gameMenu
         case "four-way-match", "snake-pit-match", "last-light-match", "bumper-brawl-match", "paint-rush-match",
-             "sky-hop-match", "hot-fuse-match", "turbo-loop-match", "cup-final-match":
+             "sky-hop-match", "hot-fuse-match", "cash-chase-match", "cup-final-match":
             let gameID = [
                 "four-way-match": "pong",
                 "snake-pit-match": "snake-pit",
@@ -1273,8 +1277,8 @@ final class HostCoordinator: DeliveryEndpoint {
                 "paint-rush-match": "paint-rush",
                 "sky-hop-match": "sky-hop",
                 "hot-fuse-match": "hot-fuse",
-                "turbo-loop-match": "turbo-loop",
-                "cup-final-match": "turbo-loop",
+                "cash-chase-match": "cash-chase",
+                "cup-final-match": "cash-chase",
             ][scenario]
             guard let gameID, let gameIndex = games.firstIndex(where: { $0.descriptor.id == gameID }) else {
                 assertionFailure("Missing game for UI fixture \(scenario)")
@@ -1282,7 +1286,7 @@ final class HostCoordinator: DeliveryEndpoint {
             }
             menuSelection = gameIndex
             if scenario == "cup-final-match" {
-                let games = ["pong", "sky-hop", "turbo-loop"]
+                let games = ["pong", "sky-hop", "cash-chase"]
                 let ledger = CupLedger(id: UUID(), games: games, participants: fixtureParticipants)
                 series.installFixture(games: games, ledger: ledger, event: 2)
             }
@@ -1301,7 +1305,7 @@ final class HostCoordinator: DeliveryEndpoint {
             cupSetupSelection = 2
             phase = .cupSetup
         case "cup-standings":
-            let games = ["pong", "sky-hop", "turbo-loop"]
+            let games = ["pong", "sky-hop", "cash-chase"]
             let ledger = CupLedger(
                 id: UUID(), games: games, participants: fixtureParticipants,
                 points: Dictionary(uniqueKeysWithValues: fixtureParticipants.enumerated().map {
@@ -1334,7 +1338,7 @@ final class HostCoordinator: DeliveryEndpoint {
             }
             phase = .cupComplete(.init(
                 endedAt: Date(),
-                gameIDs: ["pong", "sky-hop", "turbo-loop"],
+                gameIDs: ["pong", "sky-hop", "cash-chase"],
                 matchRecordIDs: [],
                 standings: standings
             ))

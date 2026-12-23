@@ -21,6 +21,7 @@ final class ArcadeScene: SKScene {
     var onFrame: ((Double) -> Void)?
 
     private let playerByID: [PlayerID: PlayerInfo]
+    private let statusBar = SKNode()
     private let timerLabel = SKLabelNode(fontNamed: "AvenirNext-Heavy")
     private let introLabel = SKLabelNode(fontNamed: "AvenirNext-Heavy")
     private let bannerLabel = SKLabelNode(fontNamed: "AvenirNext-Heavy")
@@ -29,13 +30,14 @@ final class ArcadeScene: SKScene {
     private var timerText: String?
     private var previousUpdateTime: TimeInterval?
 
-    init(title: String, players: [PlayerInfo], showsBorder: Bool = true) {
+    init(title: String, players: [PlayerInfo], fullScreen: Bool = false) {
         self.players = players
         playerByID = Dictionary(players.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         super.init(size: ArcadeArena.sceneSize)
-        scaleMode = .aspectFit
+        scaleMode = fullScreen ? .resizeFill : .aspectFit
         backgroundColor = SKColor(red: 0.018, green: 0.025, blue: 0.075, alpha: 1)
-        buildChrome(title: title, showsBorder: showsBorder)
+        buildChrome(title: title, showsBorder: !fullScreen)
+        if fullScreen { buildOverlay() }
     }
 
     @available(*, unavailable)
@@ -120,6 +122,44 @@ final class ArcadeScene: SKScene {
         ]))
     }
 
+    override func didChangeSize(_ oldSize: CGSize) {
+        super.didChangeSize(oldSize)
+        if statusBar.parent != nil { layoutOverlay() }
+    }
+
+    private func buildOverlay() {
+        addChild(statusBar)
+        statusBar.zPosition = 30
+        let labels = players.compactMap { scoreLabels[$0.id] } + [timerLabel]
+        let total = CGFloat(players.count) * 186 + 110
+        for (index, label) in labels.enumerated() {
+            let timer = label === timerLabel
+            let width: CGFloat = timer ? 100 : 176
+            let panel = SKShapeNode(rectOf: CGSize(width: width, height: 57), cornerRadius: 13)
+            panel.fillColor = SKColor(white: 0.035, alpha: 0.84)
+            panel.strokeColor = .clear
+            panel.position.x = CGFloat(index) * 186 + width / 2 - total / 2
+            statusBar.addChild(panel)
+            label.move(toParent: panel)
+            label.position = .zero
+            label.horizontalAlignmentMode = .center
+            label.verticalAlignmentMode = .center
+            label.fontName = "AvenirNext-HeavyItalic"
+            label.fontSize = timer ? 39 : 28
+        }
+        layoutOverlay()
+    }
+
+    private func layoutOverlay() {
+        let scale = min(size.width / 1920, size.height / 1080)
+        statusBar.setScale(scale)
+        statusBar.position = CGPoint(x: size.width / 2, y: size.height - 81 * scale)
+        introLabel.position = CGPoint(x: size.width / 2, y: size.height / 2)
+        introLabel.fontSize = 180 * scale
+        bannerLabel.position = CGPoint(x: size.width / 2, y: size.height * 0.6)
+        bannerLabel.fontSize = 96 * scale
+    }
+
     private func buildChrome(title: String, showsBorder: Bool) {
         let titleLabel = SKLabelNode(fontNamed: "AvenirNext-Heavy")
         titleLabel.text = "PARTYBOX  /  \(title)"
@@ -128,7 +168,7 @@ final class ArcadeScene: SKScene {
         titleLabel.horizontalAlignmentMode = .left
         titleLabel.position = CGPoint(x: 50, y: 1_015)
         titleLabel.zPosition = 20
-        addChild(titleLabel)
+        if showsBorder { addChild(titleLabel) }
 
         timerLabel.fontSize = 42
         timerLabel.fontColor = .white
@@ -188,6 +228,7 @@ final class ArcadeSession<Renderer: ArcadeRenderer>: PartyGameSession {
         let supportsMotion: Bool
         let controls: [ScreenComponent]
         var introDuration: Double = 1.5
+        var fullScreen = false
     }
 
     private struct BotMemory {
@@ -229,7 +270,8 @@ final class ArcadeSession<Renderer: ArcadeRenderer>: PartyGameSession {
         playerIDs = context.participants.map(\.player.id)
         sampler = ArcadeInputSampler(store: context.inputs, localInputs: context.localInputs)
         introRemaining = max(0, configuration.introDuration)
-        arcadeScene = ArcadeScene(title: configuration.title, players: context.participants.map(\.player))
+        arcadeScene = ArcadeScene(title: configuration.title, players: context.participants.map(\.player),
+                                  fullScreen: configuration.fullScreen)
         renderer.build(in: arcadeScene, simulation: simulation)
         arcadeScene.onFrame = { [weak self] delta in self?.advance(by: delta) }
         refreshHUD()

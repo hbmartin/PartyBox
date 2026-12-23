@@ -24,7 +24,15 @@ A macOS AddressSanitizer run at `f58824f` on December 19, 2026 caught zero progr
 
 The controlled test `stalledDatagramDoesNotPreventTCPFallback` holds the first UDP write open. Previously the client never scheduled the next input tick, so it could not observe the one-second acknowledgment deadline. With a separate UDP writer the test observes two ordered TCP frames carrying changed input, one UDP attempt and cancellation on disconnect. The test establishes this failure mode independently. The original socket stall has no confirmed trigger. The real loopback test keeps its one-second window.
 
-The test `stalledDatagramsAllowBoundedRecoveryWithoutWaitingForCancellation` simulates sends that ignore cancellation. After a send has been outstanding for one second, the client cancels it and probes on a fresh UDP socket. Only a new acknowledgment can restore UDP. The client allows at most two unresolved sends across reconnects. If both hang, input continues over TCP until one returns and frees a slot. Late completions cannot clear the current writer. The cadence tests wait for reserved sends to complete and for the proxy to observe all sent datagrams before advancing the next tick.
+The test `stalledDatagramsAllowBoundedRecoveryWithoutWaitingForCancellation` simulates sends that ignore cancellation. After a send has been outstanding for one second, the client cancels it and probes on a fresh UDP socket. UDP is healthy only after a send both returns and is acknowledged, in either order. The client allows at most two unresolved sends across reconnects. If both hang, input continues over TCP until one returns and frees a slot. Late completions cannot clear the current writer. The cadence tests wait for reserved sends to complete and for the proxy to observe all sent datagrams before advancing the next tick.
+
+Three more controlled tests cover what a stalled send affects beyond its own session or socket.
+
+| Test | Condition | Result |
+|---|---|---|
+| `newSessionUsesTCPAtOnceWhileEarlierSendsHoldBothUDPSlots` | Two sends from an earlier session still hold both slots after a reconnect. | The new session sends over TCP from its first tick and restores UDP once a slot frees and its probe is acknowledged. |
+| `acknowledgedDatagramWhoseSendNeverReturnsSettlesIntoTCP` | The host acknowledges every datagram, but no send returns. | The client enters fallback after one second and stays there. The acknowledgments alone do not restore UDP. |
+| `rotatedClientSocketsDoNotExhaustTheHostUDPHandlers` | One client opens more sockets than the host's handler limit within the idle timeout. | The host keeps the two newest flows for each session token, so other controllers can still open one. |
 
 ## Open investigations
 

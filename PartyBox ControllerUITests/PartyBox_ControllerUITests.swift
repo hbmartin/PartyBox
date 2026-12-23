@@ -54,7 +54,7 @@ final class PartyBox_ControllerUITests: XCTestCase {
     @MainActor func testPaintRushLayout() { assertLayout("paint-rush", identifier: "controller.layout.paint-rush") }
     @MainActor func testSkyHopLayout() { assertLayout("sky-hop", identifier: "controller.layout.sky-hop") }
     @MainActor func testHotFuseLayout() { assertLayout("hot-fuse", identifier: "controller.layout.hot-fuse") }
-    @MainActor func testTurboLoopLayout() { assertLayout("turbo-loop", identifier: "controller.layout.turbo-loop") }
+    @MainActor func testCashChaseLayout() { assertLayout("cash-chase", identifier: "controller.layout.cash-chase") }
     @MainActor func testSpectatorLayout() { assertLayout("spectator", identifier: "controller.layout.spectator") }
     @MainActor func testGameOverLayout() { assertLayout("game-over", identifier: "controller.layout.gameOver") }
     @MainActor func testHistoryLayout() { assertLayout("history", identifier: "controller.layout.history") }
@@ -113,8 +113,8 @@ final class PartyBox_ControllerUITests: XCTestCase {
             XCTAssertFalse(element("controller.touchStyle.toggle", in: app).exists)
         case "hot-fuse":
             XCTAssertTrue(element("fuse.steer", in: app).exists)
-        case "turbo-loop":
-            XCTAssertTrue(element("turbo.steer", in: app).exists)
+        case "cash-chase":
+            XCTAssertTrue(element("chase.steer", in: app).exists)
         case "game-over":
             XCTAssertTrue(element("controller.gameOver.next", in: app).exists)
             XCTAssertTrue(element("controller.gameOver.menu", in: app).exists)

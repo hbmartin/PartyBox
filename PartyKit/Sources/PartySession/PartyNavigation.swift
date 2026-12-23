@@ -150,6 +150,16 @@ public struct PartyNavigation: Sendable {
         return count == 0 ? 0 : (count / 2) + 1
     }
 
+    /// Free Play waits for the captain or the TV, so a guest vote can't interrupt their choice.
+    /// Cup votes can start the Cup once the captain has finished choosing and moved to its start entry.
+    func majorityStarts(menuLayout: HostMenuLayout, cupSetupSelection: Int) -> Bool {
+        switch phase {
+        case .cupSetup: cupSetupSelection == menuLayout.cupStartIndex
+        case .cupStandings: true
+        default: false
+        }
+    }
+
     public mutating func clearReadiness() {
         guard !readyPlayerIDs.isEmpty else { return }
         readyPlayerIDs.removeAll()
@@ -298,11 +308,13 @@ public struct PartyNavigation: Sendable {
         guard context.canStart, playerID != captainID,
               roster.players.contains(where: { $0.id == playerID && $0.isConnected && $0.kind == .human })
         else { return [] }
-        if readyPlayerIDs.remove(playerID) == nil { readyPlayerIDs.insert(playerID) }
+        // Votes can pass the majority without starting, so withdrawing one must never start the match.
+        guard readyPlayerIDs.remove(playerID) == nil else { return [.requestLayout] }
+        readyPlayerIDs.insert(playerID)
         var intents: [Intent] = [.requestLayout]
-        if readyCount >= requiredReadyCount {
+        if readyCount >= requiredReadyCount,
+           majorityStarts(menuLayout: context.menuLayout, cupSetupSelection: context.cupSetupSelection) {
             switch phase {
-            case .gameMenu, .gameOver: intents.append(.startSelectedGame)
             case .cupSetup where context.selectedCupGameCount == 3: intents.append(.startCup)
             case .cupStandings: intents.append(.startNextCupEvent)
             default: break

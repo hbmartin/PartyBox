@@ -24,12 +24,19 @@ private func navigation(_ phase: HostPhase, humans: Int = 3) -> PartyNavigation 
     return flow
 }
 
-private let context = PartyNavigation.Context(
-    menuLayout: .init(games: (0..<3).map {
-        GameDescriptor(id: String($0), title: "Game", summary: "", minimumPlayers: 1, maximumPlayers: 8)
-    }),
-    cupSetupSelection: 3, selectedCupGameCount: 3, canStart: true, historySelection: 1, historyRecordCount: 2
-)
+private func navigationContext(cupSetupSelection: Int) -> PartyNavigation.Context {
+    .init(
+        menuLayout: .init(games: (0..<3).map {
+            GameDescriptor(id: String($0), title: "Game", summary: "", minimumPlayers: 1, maximumPlayers: 8)
+        }),
+        cupSetupSelection: cupSetupSelection, selectedCupGameCount: 3, canStart: true,
+        historySelection: 1, historyRecordCount: 2
+    )
+}
+
+// Entry 3 starts the Cup. Entries 0 through 2 are games.
+private let context = navigationContext(cupSetupSelection: 3)
+private let emptyOutcome = GameOutcome(title: "", subtitle: "", winner: nil, playerOutcomes: [], metrics: [])
 
 @Test func menuActionsUseSeparateInclusiveDeadlines() {
     var flow = navigation(.gameMenu)
@@ -47,7 +54,7 @@ private let context = PartyNavigation.Context(
 }
 
 @Test func menuAuthorizationAcrossRolesAndScreens() {
-    let outcome = GameOutcome(title: "", subtitle: "", winner: nil, playerOutcomes: [], metrics: [])
+    let outcome = emptyOutcome
     let record = CupRecord(id: fixtureID(1), endedAt: .distantPast, gameIDs: [], matchRecordIDs: [], standings: [])
     let phases: [HostPhase] = [.lobby, .gameMenu, .cupSetup, .gameOver(outcome), .cupStandings(outcome),
                                .cupComplete(record), .history, .playing, .finishing(outcome)]
@@ -90,4 +97,69 @@ private let context = PartyNavigation.Context(
     #expect(!flow.mayClearHistory(from: .controller(PlayerID(0)), confirmed: true))
     #expect(!flow.mayClearHistory(from: .local, confirmed: false))
     #expect(flow.mayClearHistory(from: .local, confirmed: true))
+}
+
+@Test(arguments: [2, 3, 5], [HostPhase.gameMenu, .gameOver(emptyOutcome)])
+func guestVotesNeverStartFreePlay(humans: Int, phase: HostPhase) {
+    let now = ContinuousClock().now
+    var flow = navigation(phase, humans: humans)
+    for guest in 1..<humans {
+        let vote = flow.apply(.select, source: .controller(PlayerID(UInt8(guest))), now: now, context: context)
+        #expect(vote == [.requestLayout])
+    }
+    #expect(flow.readyCount == humans)
+    #expect(flow.phase == phase)
+    for source in [HostInputSource.controller(PlayerID(0)), .local] {
+        var decided = flow
+        let start = decided.apply(.select, source: source, now: now, context: context)
+        #expect(start == [.startSelectedGame])
+    }
+}
+
+@Test func guestReadyFromResultsCannotInterruptTheCaptainChoosingAGame() {
+    let now = ContinuousClock().now
+    var flow = navigation(.gameOver(emptyOutcome), humans: 2)
+    let captain = HostInputSource.controller(PlayerID(0))
+    let menu = flow.apply(.back, source: captain, now: now, context: context)
+    #expect(menu == [.clearPendingModifier, .clearBotDifficulty, .requestLayout, .reconcileBots])
+
+    // The guest tapped READY on the results screen, and the tap arrives after the menu opened.
+    let late = flow.apply(.select, source: .controller(PlayerID(1)), now: now, context: context)
+    #expect(late == [.requestLayout])
+    #expect(flow.phase == .gameMenu)
+
+    let browse = flow.apply(.down, source: captain, now: now, context: context)
+    #expect(browse == [.clearBotDifficulty, .requestLayout])
+    #expect(flow.menuSelection == 1)
+    #expect(flow.readyPlayerIDs.isEmpty)
+    let start = flow.apply(.select, source: captain, now: now.advanced(by: .seconds(1)), context: context)
+    #expect(start == [.startSelectedGame])
+}
+
+@Test func cupVotesWaitForTheCaptainToFinishChoosing() {
+    let now = ContinuousClock().now
+    let choosing = navigationContext(cupSetupSelection: 1)
+    var flow = navigation(.cupSetup)
+    for guest in 1...2 {
+        let vote = flow.apply(.select, source: .controller(PlayerID(UInt8(guest))), now: now, context: choosing)
+        #expect(vote == [.requestLayout])
+    }
+    #expect(flow.readyCount == 3 && flow.requiredReadyCount == 2)
+
+    // Two ready people remain a majority after this guest withdraws.
+    var withdrawn = flow
+    let cancel = withdrawn.apply(
+        .select, source: .controller(PlayerID(1)), now: now.advanced(by: .seconds(1)), context: context
+    )
+    #expect(cancel == [.requestLayout])
+    #expect(withdrawn.readyCount == withdrawn.requiredReadyCount)
+
+    let start = flow.apply(.select, source: .controller(PlayerID(0)), now: now, context: context)
+    #expect(start == [.startCup])
+}
+
+@Test func majorityStillAdvancesBetweenCupEvents() {
+    var flow = navigation(.cupStandings(emptyOutcome))
+    let vote = flow.apply(.select, source: .controller(PlayerID(1)), now: ContinuousClock().now, context: context)
+    #expect(vote == [.requestLayout, .startNextCupEvent])
 }
