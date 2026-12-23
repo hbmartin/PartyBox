@@ -43,7 +43,7 @@ Facts worth knowing before you start:
   winner-stays bench and rotate in as paddles fall. The other games put everyone straight into the same round.
 - **1 player is enough to start** — a solo match is a practice run.
 - **Eight games:** Four-Way Pong, Snake Pit, Last Light, Bumper Brawl, Paint Rush, Sky Hop, Hot Fuse,
-  and Turbo Loop.
+  and Cash Chase.
 - **Two ways to play:** pick any game in Free Play, or let the captain choose three distinct events for a Party Cup.
 - **Phone controls:** touch by default. Controller Settings (or the in-game chip) switches arrow pads and
   drag pads to a swipe (trackpad) style; calibrated motion is also optional.
@@ -481,8 +481,7 @@ The TV and phone controls depend on the selected game:
 - **Paint Rush:** 45 seconds to paint the most floor. Steal rivals' tiles and grab BOOST and SPLAT.
 - **Sky Hop:** tap the big **FLAP** button through ever-tighter gates. One crash and you're out.
 - **Hot Fuse:** pass the bomb by touching someone before the hidden fuse blows. Solo is a defuse drill.
-- **Turbo Loop:** five quick laps of a top-down circuit. Point where to drive, cross the marked
-  checkpoints in order, and hit the boost pads.
+- **Cash Chase:** point where to drive and collect $100 bills for 60 seconds. Shake off the police before the red ring fills. Getting caught costs up to $100 and respawns you with two seconds of protection. Most cash wins.
 
 For classic 1–4 player Pong, the paddle-track orientation is:
 

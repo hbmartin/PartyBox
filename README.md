@@ -6,7 +6,7 @@ Bonjour on your LAN and works offline. Configured TestFlight builds send native 
 to Sentry.
 
 The library has eight fast arcade games: **Four-Way Pong**, **Snake Pit**, **Last Light**,
-**Bumper Brawl**, **Paint Rush**, **Sky Hop**, **Hot Fuse**, and the **Turbo Loop** racer. Every game
+**Bumper Brawl**, **Paint Rush**, **Sky Hop**, **Hot Fuse**, and the **Cash Chase** police pursuit. Every game
 supports one to eight players (Pong seats four and rotates the rest in from a winner-stays bench), bots can
 fill the room, and a three-event **Party Cup** awards persistent trophies. Touch is the controller default,
 with an optional swipe (trackpad) touch style; players can also opt into calibrated motion controls.

@@ -8,7 +8,7 @@ import Testing
 @Suite("Deterministic PartyGames")
 @MainActor
 struct PartyGamesTests {
-    static let lineup = ["pong", "snake-pit", "last-light", "bumper-brawl", "paint-rush", "sky-hop", "hot-fuse", "turbo-loop"]
+    static let lineup = ["pong", "snake-pit", "last-light", "bumper-brawl", "paint-rush", "sky-hop", "hot-fuse", "cash-chase"]
 
     private let bottom = PlayerID(0)
     private let top = PlayerID(1)

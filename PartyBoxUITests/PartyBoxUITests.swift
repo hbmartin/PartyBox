@@ -66,8 +66,8 @@ final class PartyBoxUITests: XCTestCase {
     }
 
     @MainActor
-    func testTurboLoopScreenshot() {
-        assertFixture("turbo-loop-match", phase: "playing")
+    func testCashChaseScreenshot() {
+        assertFixture("cash-chase-match", phase: "playing")
     }
 
     @MainActor
