@@ -78,6 +78,8 @@ enum ChaseCity {
 struct CashChaseSimulation: ArcadeSimulation {
     static let protectionTime = 2.0
     static let captureTime = 0.65
+    /// Centre distance at which two vehicles touch.
+    static let vehicleSpacing = 36.0
 
     struct Driver: Sendable, Equatable {
         let id: PlayerID
@@ -108,7 +110,12 @@ struct CashChaseSimulation: ArcadeSimulation {
 
     init(players: [PlayerID], seed: UInt64) {
         random = .init(seed: seed)
-        let seats = [5, 14, 3, 16, 1, 18, 9, 10]
+        // The seed deals out the starting junctions so no seat always gets the
+        // one closest to a cruiser.
+        var seats = Array([5, 14, 3, 16, 1, 18, 9, 10].prefix(players.count))
+        for index in stride(from: seats.count - 1, to: 0, by: -1) {
+            seats.swapAt(index, random.index(below: index + 1))
+        }
         drivers = zip(players, seats).map { Driver(id: $0, position: ChaseCity.crossings[$1]) }
         for _ in 0..<(2 + players.count / 2) { addCruiser() }
         for _ in 0..<(4 + players.count / 2) { addBill() }
@@ -191,23 +198,34 @@ struct CashChaseSimulation: ArcadeSimulation {
         }
     }
 
-    /// Resolve overlaps in stable seat order. Police yield to drivers so a
+    /// The shift that moves `position` out of contact with `other`, if they touch.
+    private static func separation(of position: ArcadeVector, from other: ArcadeVector) -> ArcadeVector? {
+        let offset = position - other
+        guard offset.lengthSquared < vehicleSpacing * vehicleSpacing else { return nil }
+        let axis = offset.length > 0.001 ? offset.normalized() : ArcadeVector(x: 1, y: 0)
+        return axis * (vehicleSpacing - offset.length)
+    }
+
+    /// Resolve overlaps in stable seat order. Cruisers first spread out so every
+    /// car that adds to a capture is visible. They then yield to drivers so a
     /// cruiser cannot pin a player against a wall during spawn protection.
     private mutating func separateVehicles() {
+        for i in police.indices {
+            for j in 0..<i {
+                guard let shift = Self.separation(of: police[i].position, from: police[j].position) else { continue }
+                police[i].position = ChaseCity.move(police[i].position, by: shift * 0.5)
+                police[j].position = ChaseCity.move(police[j].position, by: shift * -0.5)
+            }
+        }
         for i in drivers.indices where drivers[i].active {
             for j in 0..<i where drivers[j].active {
-                let offset = drivers[i].position - drivers[j].position
-                guard offset.lengthSquared < 36 * 36 else { continue }
-                let axis = offset.length > 0.001 ? offset.normalized() : ArcadeVector(x: 1, y: 0)
-                let correction = axis * ((36 - offset.length) / 2)
-                drivers[i].position = ChaseCity.move(drivers[i].position, by: correction)
-                drivers[j].position = ChaseCity.move(drivers[j].position, by: -correction)
+                guard let shift = Self.separation(of: drivers[i].position, from: drivers[j].position) else { continue }
+                drivers[i].position = ChaseCity.move(drivers[i].position, by: shift * 0.5)
+                drivers[j].position = ChaseCity.move(drivers[j].position, by: shift * -0.5)
             }
             for j in police.indices {
-                let offset = police[j].position - drivers[i].position
-                guard offset.lengthSquared < 36 * 36 else { continue }
-                let axis = offset.length > 0.001 ? offset.normalized() : ArcadeVector(x: 1, y: 0)
-                police[j].position = ChaseCity.move(police[j].position, by: axis * (36 - offset.length))
+                guard let shift = Self.separation(of: police[j].position, from: drivers[i].position) else { continue }
+                police[j].position = ChaseCity.move(police[j].position, by: shift)
             }
         }
     }
@@ -235,14 +253,19 @@ struct CashChaseSimulation: ArcadeSimulation {
         }
         for i in police.indices {
             if police[i].stun > 0 {
+                // Roll back from the impact, then set off again from rest.
                 police[i].stun -= dt
+                police[i].velocity = police[i].stun > 0 ? police[i].velocity * (1 - dt * 5) : .zero
+                police[i].position = ChaseCity.move(police[i].position, by: police[i].velocity * dt)
                 continue
             }
             police[i].velocity += (police[i].aim * speed - police[i].velocity) * (dt * 5)
             police[i].position = ChaseCity.move(police[i].position, by: police[i].velocity * dt)
             for j in 0..<i where police[j].stun <= 0 {
-                guard police[i].position.distance(to: police[j].position) < 34,
-                      (police[i].velocity - police[j].velocity).length > 170 else { continue }
+                let offset = police[i].position - police[j].position
+                let closing = police[i].velocity - police[j].velocity
+                guard offset.length < Self.vehicleSpacing, closing.length > 170,
+                      offset.dot(closing) < 0 else { continue }
                 for index in [i, j] {
                     police[index].velocity = -police[index].velocity * 0.4
                     police[index].stun = 0.85
@@ -271,13 +294,26 @@ struct CashChaseSimulation: ArcadeSimulation {
     func botDecision(for playerID: PlayerID, difficulty: GameBotDifficulty,
                      random: inout ArcadeRandomNumberGenerator) -> ArcadeBotDecision {
         guard !isFinished, let driver = drivers.first(where: { $0.id == playerID && $0.active }) else { return .idle }
+        // Easy bots dawdle, weave and ignore the police. Hard bots drive flat out
+        // and leave a bill to any rival who will reach it first.
+        let (throttle, weave): (Double, Double) = switch difficulty {
+        case .easy: (0.65, 0.5)
+        case .normal: (0.82, 0.2)
+        case .hard: (1, 0)
+        }
         func cost(_ bill: ArcadeVector) -> Double {
-            let danger = difficulty == .easy ? 0 : police.filter { $0.position.distance(to: bill) < 100 }.count
-            return driver.position.distance(to: bill) + Double(danger) * 150
+            let distance = driver.position.distance(to: bill)
+            guard difficulty != .easy else { return distance }
+            let danger = police.filter { $0.position.distance(to: bill) < 100 }.count
+            let contested = difficulty == .hard && drivers.contains {
+                $0.active && $0.id != playerID && $0.position.distance(to: bill) < distance
+            }
+            return distance + Double(danger) * 150 + (contested ? 150 : 0)
         }
         guard let target = bills.min(by: { cost($0) < cost($1) }) else { return .idle }
-        let direction = ChaseCity.route(from: driver.position, to: target)
-        return .init(vector: ChaseCity.screen(direction).normalized())
+        let route = ChaseCity.route(from: driver.position, to: target)
+        let heading = ArcadeVector(angle: route.angle + random.double(in: -weave...weave))
+        return .init(vector: ChaseCity.screen(heading).normalized() * throttle)
     }
 
     mutating func forfeit(_ playerID: PlayerID) -> [ArcadeEvent] {

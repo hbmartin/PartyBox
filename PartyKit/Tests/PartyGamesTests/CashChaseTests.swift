@@ -1,5 +1,6 @@
 import Foundation
 import PartyBoxCore
+import PartyGameRuntime
 import PartyNet
 import Testing
 @testable import PartyGames
@@ -71,6 +72,77 @@ struct CashChaseTests {
         _ = game.step(deltaTime: 1, inputs: [:])
         #expect(game.drivers[0].pursuit == 0)
         #expect(!game.isFinished)
+    }
+
+    @Test func cruisersChasingOneDriverNeverShareASpot() {
+        var game = CashChaseSimulation(players: [ids[0]], seed: 11)
+        game.drivers[0].shield = 0
+        game.police[0].position = ChaseCity.crossings[7]
+        game.police[1].position = ChaseCity.crossings[7]
+        for _ in 0..<90 {
+            _ = game.step(deltaTime: 1.0 / 60, inputs: [:])
+            let gap = game.police[0].position.distance(to: game.police[1].position)
+            #expect(gap > CashChaseSimulation.vehicleSpacing - 0.001)
+        }
+    }
+
+    @Test func onlyClosingCruisersCrashAndTheyRollBackBeforeSettingOff() {
+        let middle = ChaseCity.crossings[7]
+        let side = ArcadeVector(x: 15, y: 0)
+        var game = CashChaseSimulation(players: [ids[0]], seed: 11)
+        // The driver is still protected, so neither cruiser steers.
+        func meet(speed: Double) -> CashChaseSimulation {
+            var game = game
+            game.police[0].position = middle - side
+            game.police[1].position = middle + side
+            game.police[0].velocity = ArcadeVector(x: speed, y: 0)
+            game.police[1].velocity = ArcadeVector(x: -speed, y: 0)
+            _ = game.step(deltaTime: 1.0 / 60, inputs: [:])
+            return game
+        }
+        #expect(meet(speed: -250).police.allSatisfy { $0.stun == 0 })
+
+        game = meet(speed: 250)
+        #expect(game.police.allSatisfy { $0.stun > 0 })
+        let impact = game.police.map(\.position.x)
+        _ = game.step(deltaTime: 0.4, inputs: [:])
+        #expect(game.police[0].position.x < impact[0] - 10)
+        #expect(game.police[1].position.x > impact[1] + 10)
+        _ = game.step(deltaTime: 0.6, inputs: [:])
+        #expect(game.police.allSatisfy { $0.stun <= 0 && $0.velocity == .zero })
+    }
+
+    @Test func theSeedDealsOutTheStartingJunctions() {
+        let players = (0..<4).map { PlayerID($0) }
+        let starts = (1...12).map { seed in
+            CashChaseSimulation(players: players, seed: seed).drivers.map(\.position)
+        }
+        let junctions = Set(starts[0].map { "\($0)" })
+        #expect(junctions.count == 4)
+        #expect(starts.allSatisfy { Set($0.map { "\($0)" }) == junctions })
+        for seat in players.indices {
+            #expect(Set(starts.map { "\($0[seat])" }).count > 1)
+        }
+    }
+
+    @Test func harderBotsEarnMore() {
+        func cash(_ difficulty: GameBotDifficulty) -> Int {
+            (UInt64(1)...6).reduce(0) { total, seed in
+                var game = CashChaseSimulation(players: [ids[0]], seed: seed)
+                var random = ArcadeRandomNumberGenerator(seed: seed)
+                while !game.isFinished {
+                    let decision = game.botDecision(for: ids[0], difficulty: difficulty, random: &random)
+                    let input = ArcadeInput(axisX: decision.axisX, axisY: decision.axisY)
+                    _ = game.step(deltaTime: CashChaseSimulation.botReactionInterval(for: difficulty), inputs: [ids[0]: input])
+                }
+                return total + game.drivers[0].cash
+            }
+        }
+        let easy = cash(.easy)
+        let normal = cash(.normal)
+        let hard = cash(.hard)
+        #expect(Double(normal) > Double(easy) * 1.2)
+        #expect(Double(hard) > Double(normal) * 1.15)
     }
 
     @Test @MainActor func roundEndsOnceWithSharedPlacementsAndForfeitsLast() throws {
