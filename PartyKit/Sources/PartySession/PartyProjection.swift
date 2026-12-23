@@ -201,6 +201,23 @@ public struct PartyProjection: Sendable {
         ))
     }
 
+    private var readyMode: PartyControlStatus.ReadyMode? {
+        switch phase {
+        case .gameMenu, .gameOver: .freePlay
+        case .cupSetup: cupSetupSelection == menuLayout.cupStartIndex ? .cup : .cupSelection
+        case .cupStandings: .cup
+        default: nil
+        }
+    }
+
+    public var readyStatus: String {
+        guard let readyMode, canToggleReadiness else { return "" }
+        let summary = readyMode.summary(ready: readyCount, required: requiredReadyCount)
+        if readyMode == .cupSelection { return summary + "  •  HIGHLIGHT START PARTY CUP" }
+        if readyMode == .cup && readyCount < requiredReadyCount { return summary }
+        return summary + "  •  CAPTAIN CAN START NOW"
+    }
+
     public func controlStatus(for playerID: PlayerID) -> PartyControlStatus {
         let isReady = readyPlayerIDs.contains(playerID)
         // A majority reached while the captain was still choosing doesn't start the Cup later by itself.
@@ -216,7 +233,8 @@ public struct PartyProjection: Sendable {
             canToggleReady: playerID != captainID && canToggleReadiness && players.contains {
                 $0.id == playerID && $0.kind == .human && $0.isConnected
             },
-            captainStarts: canToggleReadiness && !voteCanStart
+            captainStarts: canToggleReadiness && !voteCanStart,
+            readyMode: readyMode
         )
     }
 

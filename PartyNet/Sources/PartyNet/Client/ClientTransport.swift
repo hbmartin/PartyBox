@@ -676,10 +676,6 @@ actor ClientTransport {
     guard distanceFromAcknowledged > 0,
       distanceFromAcknowledged < (UInt32.max / 2) + 1
     else { return }
-    if let floor = session.minimumAcknowledgmentSequence {
-      let distanceFromFloor = sequence &- floor
-      guard distanceFromFloor < (UInt32.max / 2) + 1 else { return }
-    }
     if session.udpWrite?.sequence == sequence {
       // The datagram arrived, but its send has not returned. A send that never returns blocks
       // all later input, so finishUDPInput confirms the path only once both have happened.
@@ -694,6 +690,11 @@ actor ClientTransport {
     sequence: UInt32, at acknowledgedAt: AnyClock<Duration>.Instant, connectionID: UUID
   ) {
     guard var session = sessions[connectionID] else { return }
+    // Fallback can advance the floor between receiving an acknowledgment and finishing the send.
+    if let floor = session.minimumAcknowledgmentSequence {
+      let distanceFromFloor = sequence &- floor
+      guard distanceFromFloor < (UInt32.max / 2) + 1 else { return }
+    }
     session.lastAcknowledgedAt = acknowledgedAt
     let wasUsingFallback = session.usesTCPFallback
     session.usesTCPFallback = false

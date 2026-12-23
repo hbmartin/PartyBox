@@ -385,6 +385,7 @@ final class ControllerCoordinator {
     }
 
     func sendMenu(_ action: PartyBoxCore.MenuAction) async { await send(.menu(action)) }
+    func sendSelection(_ status: PartyControlStatus) async { await send(status.selectCommand) }
 
     func selectMark(_ mark: PlayerMark) async {
         defaults.set(mark.rawValue, forKey: "partybox.preferredMark")
@@ -768,7 +769,8 @@ final class ControllerCoordinator {
             isCaptain: true,
             isReady: false,
             readyCount: 2,
-            requiredReadyCount: 2
+            requiredReadyCount: 2,
+            readyMode: .freePlay
         )
         let memberControl = PartyControlStatus(
             captainID: currentPlayer.id,
@@ -777,7 +779,8 @@ final class ControllerCoordinator {
             readyCount: 2,
             requiredReadyCount: 2,
             canToggleReady: true,
-            captainStarts: true
+            captainStarts: true,
+            readyMode: .freePlay
         )
         let captainLobby = LobbyLayout(
             captainID: currentPlayer.id,

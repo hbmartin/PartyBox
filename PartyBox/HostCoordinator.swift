@@ -612,6 +612,10 @@ final class HostCoordinator: DeliveryEndpoint {
         switch command {
         case .lobby(let action): handleLobbyAction(action, from: playerID)
         case .menu(let action): applyMenuAction(action, source: .controller(playerID), now: nil)
+        case .setReady(let ready):
+            // A guest's layout may still be on screen after a captain handoff.
+            guard playerID != captainID, readyPlayerIDs.contains(playerID) != ready else { return }
+            applyMenuAction(.select, source: .controller(playerID), now: nil)
         case .game(let envelope):
             guard let match = gameAdapter.match, participation.allowsGame(
                 envelope.gameID, schema: envelope.schemaVersion, match: match, role: role(for: playerID)

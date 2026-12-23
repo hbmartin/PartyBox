@@ -166,6 +166,10 @@ import Testing
     flow.roster.apply(MembershipCommit(revision: 1, previous: [], members: members))
     flow.phase = .cupSetup
     var series = MatchSeries()
+    func snapshot(selection: Int = 3) -> PartyProjection {
+        PartyProjection(flow: flow, series: series, games: games, cupSetupSelection: selection)
+    }
+    #expect(snapshot().readyStatus.isEmpty)
     for game in games { series.toggle(game) }
     func status(_ guest: UInt8, ready: Set<PlayerID>) -> PartyControlStatus {
         flow.readyPlayerIDs = ready
@@ -175,13 +179,23 @@ import Testing
     }
     // The captain and one guest are two of the three votes needed, so another vote starts the Cup.
     let waiting = status(1, ready: [PlayerID(1)])
+    #expect(waiting.selectCommand == .setReady(false))
+    #expect(snapshot().readyStatus == "2 READY  •  3 REQUIRED")
     #expect(waiting.isReady && waiting.readyCount < waiting.requiredReadyCount)
     #expect(!waiting.captainStarts)
 
     let majority: Set<PlayerID> = [PlayerID(1), PlayerID(2)]
     let ready = status(1, ready: majority)
+    #expect(snapshot().readyStatus.hasSuffix("CAPTAIN CAN START NOW"))
+    #expect(snapshot(selection: 1).readyStatus.hasSuffix("HIGHLIGHT START PARTY CUP"))
     #expect(ready.captainStarts)
     // The remaining guest can still start the Cup by voting.
     let undecided = status(3, ready: majority)
     #expect(undecided.canToggleReady && !undecided.captainStarts)
+    #expect(undecided.selectCommand == .setReady(true))
+    flow.phase = .gameMenu
+    flow.readyPlayerIDs.insert(PlayerID(3))
+    #expect(snapshot().readyStatus == "4 READY  •  CAPTAIN CAN START NOW")
+    #expect(snapshot().controlStatus(for: PlayerID(1)).readySummary == "4 READY")
+    #expect(snapshot().controlStatus(for: PlayerID(0)).selectCommand == .menu(.select))
 }

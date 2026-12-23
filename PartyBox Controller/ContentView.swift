@@ -386,7 +386,7 @@ private struct MenuControllerView: View {
                     .accessibilityIdentifier("controller.menu.back")
             } else if layout.control.canToggleReady {
                 Button(layout.control.isReady ? "CANCEL READY" : "READY") {
-                    Task { await coordinator.sendMenu(.select) }
+                    Task { await coordinator.sendSelection(layout.control) }
                 }
                 .buttonStyle(ArcadeButtonStyle(color: layout.control.isReady ? .orange : ControllerTheme.lime))
                 .accessibilityIdentifier("controller.menu.ready")
@@ -890,7 +890,7 @@ private struct GameOverControllerView: View {
             ControlStatusView(status: layout.control)
             if layout.control.isCaptain || layout.control.canToggleReady {
                 Button(layout.control.isCaptain ? "NEXT MATCH" : (layout.control.isReady ? "CANCEL READY" : "READY")) {
-                    Task { await coordinator.sendMenu(.select) }
+                    Task { await coordinator.sendSelection(layout.control) }
                 }
                     .buttonStyle(ArcadeButtonStyle(color: ControllerTheme.lime))
                     .accessibilityIdentifier("controller.gameOver.next")
@@ -1172,7 +1172,7 @@ private struct ControlStatusView: View {
         VStack(spacing: 5) {
             Label(status.isCaptain ? "YOU ARE CAPTAIN" : "CAPTAIN CONTROLS NAVIGATION", systemImage: "crown.fill")
             if status.requiredReadyCount > 1 {
-                Text("READY \(status.readyCount)/\(status.requiredReadyCount)")
+                Text(status.readySummary)
                 if !status.isCaptain {
                     Text(memberPrompt)
                 }
@@ -1186,6 +1186,12 @@ private struct ControlStatusView: View {
 
     private var memberPrompt: String {
         guard status.canToggleReady else { return "WAITING FOR CAPTAIN" }
+        if status.readyMode == .cupSelection {
+            return status.isReady ? "YOU’RE READY  •  CAPTAIN IS CHOOSING" : "TAP READY TO TELL THE CAPTAIN"
+        }
+        if status.readyMode == .cup, status.isReady, status.captainStarts {
+            return "YOU’RE READY  •  CAPTAIN CAN START"
+        }
         if status.captainStarts {
             return status.isReady ? "YOU’RE READY  •  CAPTAIN STARTS" : "TAP READY TO TELL THE CAPTAIN"
         }

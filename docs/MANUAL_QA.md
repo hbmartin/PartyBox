@@ -209,7 +209,11 @@ Stop and file a blocker if any step fails.
   Nothing starts, and the guest phone says the captain starts. Moving to another game clears the ready
   mark, and only the captain or the TV starts it. Repeat in Party Cup setup with three games picked:
   the guest’s READY starts the Cup only while the captain is on START PARTY CUP. If the guest was ready
-  before the captain got there, their phone says the captain starts, and the captain’s SELECT starts it.
+  before the captain got there, their phone says the captain can start, and the captain’s SELECT starts it.
+  Check that Free Play shows the count alone and Cup shows the required count separately.
+- [ ] **NAV-08 — Captain handoff:** With updated phones and host, disconnect the captain while the
+  next guest taps READY or CANCEL READY. Neither tap starts Free Play. The newly promoted captain
+  can still start with SELECT once the captain controls appear.
 
 ### Game coverage
 
