@@ -156,7 +156,8 @@ struct CashChaseSimulation: ArcadeSimulation {
             for i in drivers.indices where drivers[i].active {
                 let input = inputs[drivers[i].id] ?? .idle
                 let speed = ChaseCity.onGrass(drivers[i].position) ? 190.0 : 345.0
-                let desired = ChaseCity.steering(input.vector) * (speed * input.magnitude)
+                let direction = ChaseCity.steering(input.vector)
+                let desired: ArcadeVector = direction * (speed * input.magnitude)
                 drivers[i].velocity += (desired - drivers[i].velocity) * (dt * 7)
                 drivers[i].position = ChaseCity.move(drivers[i].position, by: drivers[i].velocity * dt)
                 drivers[i].shield = max(0, drivers[i].shield - dt)
