@@ -25,29 +25,54 @@ enum AxisTouchBehavior: Equatable {
 /// unit-tested. Locations are SwiftUI points, so y grows downward; the stick
 /// value uses PartyBox's y-up convention.
 struct ThumbStickTracker: Equatable {
-    /// Thumb travel from the center to full strength, equal in every direction.
+    /// Thumb travel from the center to full strength, equal in every direction
+    /// unless the edge of the screen is closer.
     static let radius: CGFloat = 60
+    /// Full strength arrives this far from the edge, where a thumb can still press.
+    /// With less than twice this much room, it arrives halfway to the edge.
+    static let edgeMargin: CGFloat = 8
 
     private(set) var center: CGPoint?
+    private(set) var thumb: CGPoint?
 
     /// The first location of a touch becomes the center. Past full strength the
     /// center trails the thumb, so reversing never has to cross the extra travel.
-    mutating func update(to location: CGPoint) -> (x: Float, y: Float) {
+    /// `screen` is the space the thumb can travel in, in the same coordinates as
+    /// `location`; `nil` means unlimited. It only shortens the travel, so the
+    /// stick always points the way the thumb went.
+    mutating func update(to location: CGPoint, screen: CGRect?) -> (x: Float, y: Float) {
+        thumb = location
         guard let start = center else {
             center = location
             return (0, 0)
         }
-        var dx = location.x - start.x
-        var dy = start.y - location.y
+        let dx = location.x - start.x
+        let dy = location.y - start.y
         let distance = (dx * dx + dy * dy).squareRoot()
+        guard distance > 0 else { return (0, 0) }
         if distance > Self.radius {
             let scale = Self.radius / distance
-            dx *= scale
-            dy *= scale
-            center = CGPoint(x: location.x - dx, y: location.y + dy)
+            center = CGPoint(x: location.x - dx * scale, y: location.y - dy * scale)
         }
-        return (Float(dx / Self.radius), Float(dy / Self.radius))
+        let reach = Self.reach(from: start, dx: dx / distance, dy: dy / distance, within: screen)
+        let fullTravel = max(reach, distance)
+        return (Float(dx / fullTravel), Float((start.y - location.y) / fullTravel))
     }
 
-    mutating func end() { center = nil }
+    mutating func end() {
+        center = nil
+        thumb = nil
+    }
+
+    /// Travel to full strength along a unit direction.
+    private static func reach(from start: CGPoint, dx: CGFloat, dy: CGFloat, within screen: CGRect?) -> CGFloat {
+        guard let screen else { return radius }
+        func travel(room: CGFloat, slope: CGFloat) -> CGFloat {
+            guard slope != 0 else { return radius }
+            return (room - min(edgeMargin, room / 2)) / abs(slope)
+        }
+        let horizontal = travel(room: dx < 0 ? start.x - screen.minX : screen.maxX - start.x, slope: dx)
+        let vertical = travel(room: dy < 0 ? start.y - screen.minY : screen.maxY - start.y, slope: dy)
+        return min(radius, horizontal, vertical)
+    }
 }

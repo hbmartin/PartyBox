@@ -295,7 +295,7 @@ motion in PartyPad settings.
 - [ ] **CTRL-10 — Thumb stick:** With the default touch style, play Bumper Brawl, Paint Rush, Hot Fuse,
   and Cash Chase. Touching the pad does not steer until the thumb travels, and letting go stops steering
   (Bumper Brawl still glides on the ice). Reversing after a long drag responds at once. Start near each
-  edge of the pad and check that every direction is still usable.
+  edge of the pad and check that every direction still reaches full speed.
 
 ### Reconnection and lifecycle
 

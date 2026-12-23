@@ -1150,17 +1150,17 @@ struct PartyBox_ControllerTests {
 
     @Test func thumbStickCentersWhereTheThumbLandsAndKeepsDiagonalsEven() {
         var stick = ThumbStickTracker()
-        let landed = stick.update(to: CGPoint(x: 20, y: 200))
+        let landed = stick.update(to: CGPoint(x: 20, y: 200), screen: nil)
         #expect(landed.x == 0 && landed.y == 0, "Touching down never moves the player")
 
-        let right = stick.update(to: CGPoint(x: 20 + ThumbStickTracker.radius / 2, y: 200))
+        let right = stick.update(to: CGPoint(x: 20 + ThumbStickTracker.radius / 2, y: 200), screen: nil)
         #expect(right.x == 0.5 && right.y == 0)
-        let diagonal = stick.update(to: CGPoint(x: 50, y: 170))
+        let diagonal = stick.update(to: CGPoint(x: 50, y: 170), screen: nil)
         #expect(diagonal.x == 0.5 && diagonal.y == 0.5, "Screen y grows downward")
 
         stick.end()
         #expect(stick.center == nil)
-        let landedAgain = stick.update(to: CGPoint(x: 300, y: 40))
+        let landedAgain = stick.update(to: CGPoint(x: 300, y: 40), screen: nil)
         #expect(landedAgain.x == 0 && landedAgain.y == 0)
         #expect(stick.center == CGPoint(x: 300, y: 40))
     }
@@ -1168,17 +1168,64 @@ struct PartyBox_ControllerTests {
     @Test func thumbStickCenterTrailsALongDragSoReversingIsImmediate() {
         let radius = ThumbStickTracker.radius
         var stick = ThumbStickTracker()
-        _ = stick.update(to: .zero)
-        let far = stick.update(to: CGPoint(x: radius * 3, y: 0))
+        _ = stick.update(to: .zero, screen: nil)
+        let far = stick.update(to: CGPoint(x: radius * 3, y: 0), screen: nil)
         #expect(far.x == 1 && far.y == 0)
         #expect(stick.center == CGPoint(x: radius * 2, y: 0))
-        let reversed = stick.update(to: CGPoint(x: radius * 1.5, y: 0))
+        let reversed = stick.update(to: CGPoint(x: radius * 1.5, y: 0), screen: nil)
         #expect(reversed.x == -0.5)
 
         stick.end()
-        _ = stick.update(to: .zero)
-        let corner = stick.update(to: CGPoint(x: 300, y: 300))
+        _ = stick.update(to: .zero, screen: nil)
+        let corner = stick.update(to: CGPoint(x: 300, y: 300), screen: nil)
         #expect(abs(corner.x - 0.707_1) < 0.001 && abs(corner.y + 0.707_1) < 0.001, "Full strength is a circle")
+    }
+
+    @Test func thumbStickReachesFullStrengthBesideTheScreenEdge() {
+        // A 345-point pad inset 24 points from the sides of a 393-point screen.
+        let screen = CGRect(x: -24, y: -300, width: 393, height: 852)
+        var stick = ThumbStickTracker()
+        let landed = stick.update(to: CGPoint(x: 6, y: 125), screen: screen)
+        #expect(landed.x == 0 && landed.y == 0, "Touching down never moves the player")
+        let halfway = stick.update(to: CGPoint(x: -5, y: 125), screen: screen)
+        #expect(halfway.x == -0.5)
+        for x in [-16.0, -24.0] {
+            let full = stick.update(to: CGPoint(x: x, y: 125), screen: screen)
+            #expect(full.x == -1 && full.y == 0)
+        }
+        #expect(stick.center == CGPoint(x: 6, y: 125), "Pressing against the edge does not drag the center")
+
+        let diagonal = stick.update(to: CGPoint(x: -5, y: 114), screen: screen)
+        #expect(abs(diagonal.x + diagonal.y) < 0.000_1, "Diagonals stay true beside an edge")
+        #expect(abs(diagonal.x + 0.353_6) < 0.001)
+        let away = stick.update(to: CGPoint(x: 36, y: 125), screen: screen)
+        #expect(away.x == 0.5, "Travel is unchanged where there is room")
+
+        stick.end()
+        _ = stick.update(to: CGPoint(x: 345, y: 125), screen: screen)
+        let right = stick.update(to: CGPoint(x: 361, y: 125), screen: screen)
+        #expect(right.x == 1, "The far side of the pad works too")
+    }
+
+    @Test func thumbStickKeepsItsHeadingAllTheWayToTheScreenEdge() {
+        let screen = CGRect(x: 0, y: 0, width: 393, height: 852)
+        var stick = ThumbStickTracker()
+        _ = stick.update(to: CGPoint(x: 24, y: 400), screen: screen)
+        for travel in [8.0, 16, 23] {
+            let aim = stick.update(to: CGPoint(x: 24 - travel, y: 400 - travel), screen: screen)
+            #expect(abs(aim.x + aim.y) < 0.000_1, "A straight diagonal does not bend")
+        }
+    }
+
+    @Test func thumbStickReachesFullStrengthAfterItsCenterTrailsToTheScreenEdge() throws {
+        let screen = CGRect(x: 0, y: 0, width: 393, height: 852)
+        var stick = ThumbStickTracker()
+        _ = stick.update(to: CGPoint(x: 30, y: 300), screen: screen)
+        _ = stick.update(to: CGPoint(x: 8, y: 520), screen: screen)
+        let center = try #require(stick.center)
+        #expect(center.x < 15, "The long drag carried the center beside the edge")
+        let outward = stick.update(to: CGPoint(x: 2, y: center.y), screen: screen)
+        #expect(outward.x == -1 && outward.y == 0)
     }
 
     @Test func touchStyleAppliesToDirectionPadsAndSteeringSurfaces() {
