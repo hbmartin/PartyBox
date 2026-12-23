@@ -135,13 +135,20 @@ actor ClientTransport {
     var sequence: UInt32 = 0
     var inputTask: Task<Void, Never>?
     var pingTask: Task<Void, Never>?
-    var udpWrite: Task<Void, Never>?
+    var udpWrite: UDPWrite?
 
     func cancelTasks() {
       inputTask?.cancel()
       pingTask?.cancel()
-      udpWrite?.cancel()
+      udpWrite?.task.cancel()
     }
+  }
+
+  private struct UDPWrite: Sendable {
+    let sequence: UInt32
+    let task: Task<Void, Never>
+    /// When the host acknowledged this datagram, if that happened before its send returned.
+    var acknowledgedAt: AnyClock<Duration>.Instant?
   }
 
   private struct PendingHandshake: Sendable {
@@ -163,6 +170,8 @@ actor ClientTransport {
   private var sessions: [UUID: Session] = [:]
   // Count cancelled sends across reconnects until their senders actually return.
   private(set) var outstandingUDPWrites = 0
+  // Allow one active write and one retiring write.
+  private let maximumOutstandingUDPWrites = 2
 #if DEBUG
   func progress(for connectionID: UUID) -> InputSendProgress? { sessions[connectionID]?.progress }
 #endif
@@ -500,19 +509,22 @@ actor ClientTransport {
     let awaitingInitialAcknowledgment =
       session.lastAcknowledgedAt == nil
       && session.startedAt.duration(to: now) < PartyNetConstants.udpReadyTimeout
-    let shouldFallback = !acknowledgmentIsFresh && !awaitingInitialAcknowledgment
+    // Hung sends, possibly from an earlier session, can leave no slot for a datagram.
+    // Waiting for the acknowledgment deadline would then send no input at all.
+    let udpIsBlocked =
+      session.udpWrite == nil && outstandingUDPWrites >= maximumOutstandingUDPWrites
+    // Once in fallback, only a new acknowledgment restores UDP.
+    let shouldFallback =
+      session.usesTCPFallback || udpIsBlocked
+      || (!acknowledgmentIsFresh && !awaitingInitialAcknowledgment)
 
-    if shouldFallback != session.usesTCPFallback {
+    if shouldFallback, !session.usesTCPFallback {
       if var latest = sessions[connectionID] {
-        latest.usesTCPFallback = shouldFallback
-        if shouldFallback { latest.minimumAcknowledgmentSequence = latest.sequence }
+        latest.usesTCPFallback = true
+        latest.minimumAcknowledgmentSequence = latest.sequence
         sessions[connectionID] = latest
       }
-      eventHub.yield(
-        .transportMode(
-          connectionID: connectionID,
-          usesTCPFallback: shouldFallback
-        ))
+      eventHub.yield(.transportMode(connectionID: connectionID, usesTCPFallback: true))
     }
 
     let udpRefreshDue =
@@ -544,15 +556,15 @@ actor ClientTransport {
 
       // A send can ignore cancellation. Fence its completion and acknowledgment, then
       // probe on a fresh socket without waiting for the stalled one to unwind.
-      write.cancel()
+      write.task.cancel()
       session.udpWrite = nil
       session.udp = nil
       session.minimumAcknowledgmentSequence = session.sequence
       sessions[connectionID] = session
     }
-    // Allow one active write and one retiring write. If both stall, TCP keeps flowing
-    // and the next eligible tick can retry as soon as either slot becomes available.
-    guard outstandingUDPWrites < 2 else { return }
+    // If every slot is stalled, TCP carries input and the next eligible tick can retry
+    // as soon as one becomes available.
+    guard outstandingUDPWrites < maximumOutstandingUDPWrites else { return }
     let udp = session.udp ?? NetworkConnection<UDP>(
       to: session.udpEndpoint,
       using: .parameters { UDP() }.peerToPeerIncluded(false)
@@ -566,7 +578,7 @@ actor ClientTransport {
     // Reserve the sequence before either a loopback acknowledgment or a TCP write can run.
     session.sequence &+= 1
     session.lastUDPAttemptAt = now
-    session.udpWrite = Task { [weak self, datagramSender, desired = session.desired] in
+    let task = Task { [weak self, datagramSender, desired = session.desired] in
       let sent: DesiredInput?
       do {
         try Task.checkCancellation()
@@ -577,6 +589,7 @@ actor ClientTransport {
       }
       await self?.finishUDPInput(connectionID: connectionID, udp: udp, sent: sent, attemptedAt: now)
     }
+    session.udpWrite = UDPWrite(sequence: frame.sequence, task: task)
     sessions[connectionID] = session
   }
 
@@ -585,6 +598,7 @@ actor ClientTransport {
   ) {
     outstandingUDPWrites -= 1
     guard var session = sessions[connectionID], session.udp === udp else { return }
+    let write = session.udpWrite
     session.udpWrite = nil
     guard let sent else {
 #if DEBUG
@@ -600,6 +614,9 @@ actor ClientTransport {
     session.lastUDPSentAt = attemptedAt
     sessions[connectionID] = session
     eventHub.yield(.inputSent(connectionID: connectionID, transport: .udp))
+    if let write, let acknowledgedAt = write.acknowledgedAt {
+      confirmUDP(sequence: write.sequence, at: acknowledgedAt, connectionID: connectionID)
+    }
   }
 
   private func sendTCPInput(connectionID: UUID, now: AnyClock<Duration>.Instant) async -> Bool {
@@ -656,7 +673,21 @@ actor ClientTransport {
       let distanceFromFloor = sequence &- floor
       guard distanceFromFloor < (UInt32.max / 2) + 1 else { return }
     }
-    session.lastAcknowledgedAt = clock.now
+    if session.udpWrite?.sequence == sequence {
+      // The datagram arrived, but its send has not returned. A send that never returns blocks
+      // all later input, so finishUDPInput confirms the path only once both have happened.
+      session.udpWrite?.acknowledgedAt = clock.now
+      sessions[connectionID] = session
+      return
+    }
+    confirmUDP(sequence: sequence, at: clock.now, connectionID: connectionID)
+  }
+
+  private func confirmUDP(
+    sequence: UInt32, at acknowledgedAt: AnyClock<Duration>.Instant, connectionID: UUID
+  ) {
+    guard var session = sessions[connectionID] else { return }
+    session.lastAcknowledgedAt = acknowledgedAt
     let wasUsingFallback = session.usesTCPFallback
     session.usesTCPFallback = false
     session.minimumAcknowledgmentSequence = sequence &+ 1

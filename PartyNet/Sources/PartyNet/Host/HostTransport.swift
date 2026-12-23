@@ -80,7 +80,8 @@ actor HostTransport {
   private var pendingAcknowledgments: [UUID: PendingAcknowledgment] = [:]
   private var udpTasks: [UUID: Task<Void, Never>] = [:]
   private var udpHandlerTokens: [UUID: UInt64] = [:]
-  private var tokenUDPHandlers: [UInt64: Set<UUID>] = [:]
+  // Oldest first.
+  private var tokenUDPHandlers: [UInt64: [UUID]] = [:]
   private var connections: [UUID: HostControlConnection] = [:]
   private var decisions: [UUID: HandshakeDecisionSignal] = [:]
   private var tokenToPlayer: [UInt64: PlayerID] = [:]
@@ -92,11 +93,14 @@ actor HostTransport {
 
   private let maximumControlHandlers = PartyNetConstants.maximumControllers + 8
   private let maximumUDPHandlers = PartyNetConstants.maximumControllers * 4
+  // A client has at most one active and one retiring socket.
+  private let maximumUDPHandlersPerToken = 2
 
   var udpPort: UInt16? { boundUDPPort }
 
   var controlHandlerCapacityForTesting: Int { maximumControlHandlers }
   var controlHandlerCountForTesting: Int { controlTasks.count }
+  var udpHandlerCountForTesting: Int { udpTasks.count }
 
   init(
     inputs: InputStore,
@@ -512,16 +516,26 @@ actor HostTransport {
 
   private func associateUDPHandler(_ handlerID: UUID, with token: UInt64) -> Bool {
     if let existing = udpHandlerTokens[handlerID] { return existing == token }
-    guard tokenToPlayer[token] != nil else { return false }
+    // A retired handler can still deliver a datagram it had already received.
+    guard tokenToPlayer[token] != nil, udpTasks[handlerID] != nil else { return false }
     udpHandlerTokens[handlerID] = token
-    tokenUDPHandlers[token, default: []].insert(handlerID)
+    var handlers = tokenUDPHandlers[token, default: []]
+    handlers.append(handlerID)
+    // A client that replaces stalled sockets would otherwise hold a handler for each one until
+    // the idle timeout and could leave none for other controllers.
+    while handlers.count > maximumUDPHandlersPerToken {
+      let retired = handlers.removeFirst()
+      udpHandlerTokens.removeValue(forKey: retired)
+      udpTasks.removeValue(forKey: retired)?.cancel()
+    }
+    tokenUDPHandlers[token] = handlers
     return true
   }
 
   private func removeUDPHandler(_ handlerID: UUID) {
     udpTasks.removeValue(forKey: handlerID)
     guard let token = udpHandlerTokens.removeValue(forKey: handlerID) else { return }
-    tokenUDPHandlers[token]?.remove(handlerID)
+    tokenUDPHandlers[token]?.removeAll { $0 == handlerID }
     if tokenUDPHandlers[token]?.isEmpty == true { tokenUDPHandlers.removeValue(forKey: token) }
   }
 
