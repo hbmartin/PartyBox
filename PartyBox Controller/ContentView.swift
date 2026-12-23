@@ -660,15 +660,15 @@ private struct AxisSurface: View {
                 }
                 .contentShape(Rectangle())
                 .overlay {
-                    GameplayTouchSurface(enabled: !coordinator.usesMotionSteering) { phase, location in
+                    GameplayTouchSurface(enabled: !coordinator.usesMotionSteering) { phase, location, screen in
                         switch phase {
                         case .began:
                             lastLocation = nil
                             _ = heading.end()
                             stick.end()
-                            updateAxes(at: location, width: width, height: height)
+                            updateAxes(at: location, screen: screen, width: width, height: height)
                         case .moved:
-                            updateAxes(at: location, width: width, height: height)
+                            updateAxes(at: location, screen: screen, width: width, height: height)
                         case .ended:
                             lastLocation = nil
                             let tapped = heading.end()
@@ -712,10 +712,7 @@ private struct AxisSurface: View {
             Circle().strokeBorder(.white.opacity(0.3), lineWidth: 3)
                 .frame(width: radius * 2, height: radius * 2)
                 .position(center)
-            knob.position(
-                x: center.x + CGFloat(coordinator.client.inputAxisX) * radius,
-                y: center.y - CGFloat(coordinator.client.inputAxisY) * radius
-            )
+            knob.position(stick.thumb ?? resting)
         }
     }
 
@@ -725,7 +722,7 @@ private struct AxisSurface: View {
         coordinator.setTouchAxes(axisX: 0, axisY: 0)
     }
 
-    private func updateAxes(at location: CGPoint, width: CGFloat, height: CGFloat) {
+    private func updateAxes(at location: CGPoint, screen: CGRect?, width: CGFloat, height: CGFloat) {
         let twoDimensional = component.binding == .twoDimensional
         switch behavior {
         case .absolute:
@@ -734,7 +731,7 @@ private struct AxisSurface: View {
                 ? -AxisSurfaceGeometry.normalizedCoordinate(location: location.y, extent: height) : 0
             coordinator.setTouchAxes(axisX: x, axisY: y)
         case .thumbStick:
-            let aim = stick.update(to: location)
+            let aim = stick.update(to: location, screen: screen)
             coordinator.setTouchAxes(axisX: aim.x, axisY: twoDimensional ? aim.y : 0)
         case .relative:
             defer { lastLocation = location }
@@ -793,7 +790,7 @@ private struct SwipePad: View {
             .frame(height: 280)
             .contentShape(Rectangle())
             .overlay {
-                GameplayTouchSurface { phase, location in
+                GameplayTouchSurface { phase, location, _ in
                     switch phase {
                     case .began:
                         tracker.end()
@@ -854,7 +851,7 @@ private struct PressActionButton: View {
             .scaleEffect(press.isPressed ? 0.97 : 1)
             .contentShape(Rectangle())
             .overlay {
-                GameplayTouchSurface { phase, _ in
+                GameplayTouchSurface { phase, _, _ in
                     if press.handle(phase) { onPress() }
                 }
             }
