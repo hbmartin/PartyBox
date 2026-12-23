@@ -36,6 +36,7 @@ struct ContentView: View {
                 if let scene = coordinator.currentScene {
                     ZStack {
                         SpriteView(scene: scene, options: [.ignoresSiblingOrder])
+                            .ignoresSafeArea(edges: scene.scaleMode == .resizeFill ? .all : [])
                             .accessibilityLabel("PartyBox game arena")
                             .accessibilityIdentifier("host.arena")
                         ReactionOverlay(bursts: coordinator.reactionBursts)

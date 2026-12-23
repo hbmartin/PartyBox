@@ -6,7 +6,7 @@ Bonjour on your LAN and works offline. Configured TestFlight builds send native 
 to Sentry.
 
 The library has eight fast arcade games: **Four-Way Pong**, **Snake Pit**, **Last Light**,
-**Bumper Brawl**, **Paint Rush**, **Sky Hop**, **Hot Fuse**, and the **Turbo Loop** racer. Every game
+**Bumper Brawl**, **Paint Rush**, **Sky Hop**, **Hot Fuse**, and the **Cash Chase** police pursuit. Every game
 supports one to eight players (Pong seats four and rotates the rest in from a winner-stays bench), bots can
 fill the room, and a three-event **Party Cup** awards persistent trophies. Touch is the controller default,
 with an optional swipe (trackpad) touch style; players can also opt into calibrated motion controls.
@@ -56,10 +56,10 @@ scripts/verify.sh      Automated build, test, sanitizer and soak suite
 GitHub Actions runs Bash syntax checks, ShellCheck, the golden recording, distribution, simulator selection,
 and verification watchdog tests, and JSON validation on Linux for pull requests and pushes to `main`.
 Changes under `PartyNet/`, `PartyKit/`, or to `.github/workflows/party-net-tests.yml` also run both packages' Swift tests on a
-hosted macOS runner, including gameplay, protocol policies, and the UDP queue limit. The hosted
-selection skips PartyNet's `NetworkIntegrationTests` suite. On a development Mac,
-`scripts/verify.sh normal` runs the complete PartyNet and PartyKit packages in Debug and Release,
-plus the Apple app and simulator tests.
+hosted macOS runner, including gameplay, protocol policies, and the UDP queue limit. From PartyNet's
+`NetworkIntegrationTests`, the hosted selection runs only `ControlledTransportTests`, whose results
+do not depend on real timing. On a development Mac, `scripts/verify.sh normal` runs the complete
+PartyNet and PartyKit packages in Debug and Release, plus the Apple app and simulator tests.
 
 Local verification uses Python 3 to give each PartyNet test command, including its build, a
 10-minute deadline. Set `PARTYBOX_PARTYNET_TEST_TIMEOUT_SECONDS` to a positive integer to override

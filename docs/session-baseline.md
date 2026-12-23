@@ -80,7 +80,7 @@ Run `swift test --package-path PartyKit` for the SwiftPM baseline. For the host-
 
 | PartyNet test | First observation | Separate retry |
 |---|---|---|
-| [`stalledWelcomeDoesNotBlockAnotherControllerHandshake`](../PartyNet/Tests/PartyNetTests/LoopbackSessionTests.swift#L750) | The connected client was absent from `host.players` at the immediate assertion. The test failed after 0.054 s. | Passed alone in 0.106 s and on the normal retry in 0.087 s. |
+| [`stalledWelcomeDoesNotBlockAnotherControllerHandshake`](../PartyNet/Tests/PartyNetTests/LoopbackSessionTests.swift#L662) | The connected client was absent from `host.players` at the immediate assertion. The test failed after 0.054 s. | Passed alone in 0.106 s and on the normal retry in 0.087 s. |
 | [`pingDeadlineTracksOldestUnansweredPing`](../PartyNet/Tests/PartyNetTests/TransportPolicyTests.swift#L15) | 60 s test limit exceeded | Same timeout on the normal retry. |
 | [`reconnectDuringRenameIntervalClearsPendingAndAppliesNextRenameImmediately`](../PartyNet/Tests/PartyNetTests/PolicyClockTests.swift#L124) | 60 s test limit exceeded | Same timeout on the normal retry and with parallel execution disabled. |
 
