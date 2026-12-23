@@ -1130,6 +1130,48 @@ struct PartyBox_ControllerTests {
         #expect(SwipeGestureInterpreter.relativeAxis(current: 0.3, delta: 10, extent: 0) == 0.3)
     }
 
+    @Test func directionGamesUseTheThumbStickOnlyInTheDefaultTouchStyle() {
+        #expect(AxisTouchBehavior(swipe: .heading, swipeControlsEnabled: false) == .thumbStick)
+        #expect(AxisTouchBehavior(swipe: .heading, swipeControlsEnabled: true) == .heading)
+        for position in [AxisSwipeStyle.relative, nil] {
+            #expect(AxisTouchBehavior(swipe: position, swipeControlsEnabled: false) == .absolute)
+            #expect(AxisTouchBehavior(swipe: position, swipeControlsEnabled: true) == .relative)
+        }
+    }
+
+    @Test func thumbStickCentersWhereTheThumbLandsAndKeepsDiagonalsEven() {
+        var stick = ThumbStickTracker()
+        let landed = stick.update(to: CGPoint(x: 20, y: 200))
+        #expect(landed.x == 0 && landed.y == 0, "Touching down never moves the player")
+
+        let right = stick.update(to: CGPoint(x: 20 + ThumbStickTracker.radius / 2, y: 200))
+        #expect(right.x == 0.5 && right.y == 0)
+        let diagonal = stick.update(to: CGPoint(x: 50, y: 170))
+        #expect(diagonal.x == 0.5 && diagonal.y == 0.5, "Screen y grows downward")
+
+        stick.end()
+        #expect(stick.center == nil)
+        let landedAgain = stick.update(to: CGPoint(x: 300, y: 40))
+        #expect(landedAgain.x == 0 && landedAgain.y == 0)
+        #expect(stick.center == CGPoint(x: 300, y: 40))
+    }
+
+    @Test func thumbStickCenterTrailsALongDragSoReversingIsImmediate() {
+        let radius = ThumbStickTracker.radius
+        var stick = ThumbStickTracker()
+        _ = stick.update(to: .zero)
+        let far = stick.update(to: CGPoint(x: radius * 3, y: 0))
+        #expect(far.x == 1 && far.y == 0)
+        #expect(stick.center == CGPoint(x: radius * 2, y: 0))
+        let reversed = stick.update(to: CGPoint(x: radius * 1.5, y: 0))
+        #expect(reversed.x == -0.5)
+
+        stick.end()
+        _ = stick.update(to: .zero)
+        let corner = stick.update(to: CGPoint(x: 300, y: 300))
+        #expect(abs(corner.x - 0.707_1) < 0.001 && abs(corner.y + 0.707_1) < 0.001, "Full strength is a circle")
+    }
+
     @Test func touchStyleAppliesToDirectionPadsAndSteeringSurfaces() {
         let pad = ControllerScreen(accessibilityID: "pad", accentColorHex: "#32E6FF", components: [
             .directionPad(.init(id: "snake.direction", instruction: "TURN")),

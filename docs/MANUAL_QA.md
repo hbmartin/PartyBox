@@ -273,7 +273,8 @@ motion in PartyPad settings.
   Scroll from beside the controls. Verify that DASH and the touch-style switch are reachable and
   that a stroke that starts inside a steering pad steers without scrolling.
 - [ ] **CTRL-02 — Touch edges:** Drag from the center to every edge and corner of each analog/track
-  control. Values reach their intended extremes smoothly and return to neutral as designed.
+  control. Values reach their intended extremes smoothly. With the default touch style, Pong and Last
+  Light hold their place after release.
 - [ ] **CTRL-03 — Multi-touch and interruption:** Add an extra finger, receive a notification, or brush
   the screen edge during play. Input must not become stuck after the interruption ends.
 - [ ] **CTRL-04 — Steering source and calibration:** Choose Motion, hold the phone in the instructed
@@ -290,6 +291,10 @@ motion in PartyPad settings.
   changes from green to orange at 50 ms or above under controlled impairment.
 - [ ] **CTRL-09 — Accessibility settings:** Check larger text, Bold Text, Increase Contrast, Reduce
   Motion, and VoiceOver on at least one iPhone. Critical actions must remain discoverable and usable.
+- [ ] **CTRL-10 — Thumb stick:** With the default touch style, play Bumper Brawl, Paint Rush, Hot Fuse,
+  and Cash Chase. Touching the pad does not steer until the thumb travels, and letting go stops steering
+  (Bumper Brawl still glides on the ice). Reversing after a long drag responds at once. Start near each
+  edge of the pad and check that every direction is still usable.
 
 ### Reconnection and lifecycle
 
