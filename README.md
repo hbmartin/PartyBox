@@ -56,9 +56,9 @@ scripts/verify.sh      Automated build, test, sanitizer and soak suite
 GitHub Actions runs Bash syntax checks, ShellCheck, the golden recording, distribution, simulator selection,
 and verification watchdog tests, and JSON validation on Linux for pull requests and pushes to `main`.
 Changes under `PartyNet/`, `PartyKit/`, or to `.github/workflows/party-net-tests.yml` also run both packages' Swift tests on a
-hosted macOS runner, including gameplay, protocol policies, and the UDP queue limit. The hosted
-selection skips PartyNet's `NetworkIntegrationTests` suite. On a development Mac,
-`scripts/verify.sh normal` runs the complete PartyNet and PartyKit packages in Debug and Release,
+hosted macOS runner, including gameplay, protocol policies, and the UDP queue limit. From PartyNet's
+`NetworkIntegrationTests`, the hosted selection runs only `ControlledTransportTests`, whose results
+do not depend on real timing. On a development Mac, `scripts/verify.sh normal` runs the complete PartyNet and PartyKit packages in Debug and Release,
 plus the Apple app and simulator tests.
 
 Local verification uses Python 3 to give each PartyNet test command, including its build, a

@@ -44,6 +44,13 @@ jobs:
       - name: Run transport and protocol regressions
         # Run the timing-sensitive transport integration suite with scripts/verify.sh on a development Mac.
         run: swift test --package-path PartyNet --no-parallel --skip NetworkIntegrationTests
+      - name: Run controlled transport tests
+        # These use real loopback connections but control policy time. The listing fails the step
+        # if the suite is renamed, because a filter that matches nothing passes.
+        run: |
+          set -o pipefail
+          swift test --package-path PartyNet list | grep -E 'ControlledTransportTests[./]'
+          swift test --package-path PartyNet --no-parallel --filter ControlledTransportTests
       - name: Run gameplay and app-protocol regressions
         # PartyKit depends on PartyNet by local path, so a change to either package reruns both.
         run: swift test --package-path PartyKit --no-parallel
