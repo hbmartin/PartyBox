@@ -75,27 +75,84 @@ enum ChaseCity {
     }
 }
 
+/// The ground a vehicle covers. The renderer draws bumpers and wheels to this
+/// size, so what players see touching is what the simulation treats as contact.
+struct ChaseFootprint: Sendable, Equatable {
+    static let length = 47.0
+    static let width = 34.0
+
+    var position: ArcadeVector
+    var heading = 0.0
+
+    /// The shortest shift that takes this footprint just clear of `other`, or nil
+    /// if they are clear already. `margin` widens the gap that counts as clear.
+    func clearance(from other: ChaseFootprint, margin: Double = 0) -> ArcadeVector? {
+        let offset = position - other.position
+        guard offset.length < Self.length + Self.width + margin else { return nil }
+        let axes = [heading, other.heading].flatMap { angle in
+            [ArcadeVector(angle: angle), ArcadeVector(angle: angle).perpendicular]
+        }
+        // Two rectangles are apart exactly when one of their sides separates them.
+        func reach(_ index: Int, along axis: ArcadeVector) -> Double {
+            (abs(axes[index].dot(axis)) * Self.length + abs(axes[index + 1].dot(axis)) * Self.width) / 2
+        }
+        var shift = ArcadeVector.zero
+        var least = Double.infinity
+        for axis in axes {
+            let along = offset.dot(axis)
+            let depth = reach(0, along: axis) + reach(2, along: axis) + margin - abs(along)
+            guard depth > 0 else { return nil }
+            if depth < least {
+                least = depth
+                // The extra sliver lets a queue of cars settle in a few passes.
+                shift = axis * (along < 0 ? -depth - 0.05 : depth + 0.05)
+            }
+        }
+        return shift
+    }
+
+    /// Shift by `delta` as far as the walls allow.
+    mutating func slide(by delta: ArcadeVector) {
+        position = ChaseCity.move(position, by: delta)
+    }
+}
+
 struct CashChaseSimulation: ArcadeSimulation {
     static let protectionTime = 2.0
     static let captureTime = 0.65
-    /// Centre distance at which two vehicles touch.
-    static let vehicleSpacing = 36.0
+    /// Police this close to a driver's bodywork fill the capture ring.
+    static let captureReach = 4.0
 
     struct Driver: Sendable, Equatable {
         let id: PlayerID
-        var position: ArcadeVector
-        var velocity = ArcadeVector.zero
+        var body: ChaseFootprint
+        var velocity = ArcadeVector.zero {
+            didSet { if velocity.length > 1 { body.heading = velocity.angle } }
+        }
         var cash = 0
         var shield = CashChaseSimulation.protectionTime
         var pursuit = 0.0
         var active = true
+
+        var position: ArcadeVector {
+            get { body.position }
+            set { body.position = newValue }
+        }
     }
 
     struct Cruiser: Sendable, Equatable {
-        var position: ArcadeVector
-        var velocity = ArcadeVector.zero
+        var body: ChaseFootprint
+        var velocity = ArcadeVector.zero {
+            // A stunned cruiser rolls backwards, so it keeps the heading it crashed with.
+            didSet { if stun <= 0, velocity.length > 1 { body.heading = velocity.angle } }
+        }
         var stun = 0.0
         var aim = ArcadeVector.zero
+
+        var position: ArcadeVector {
+            get { body.position }
+            set { body.position = newValue }
+        }
     }
 
     static let duration = 60.0
@@ -116,7 +173,7 @@ struct CashChaseSimulation: ArcadeSimulation {
         for index in stride(from: seats.count - 1, to: 0, by: -1) {
             seats.swapAt(index, random.index(below: index + 1))
         }
-        drivers = zip(players, seats).map { Driver(id: $0, position: ChaseCity.crossings[$1]) }
+        drivers = zip(players, seats).map { Driver(id: $0, body: .init(position: ChaseCity.crossings[$1])) }
         for _ in 0..<(2 + players.count / 2) { addCruiser() }
         for _ in 0..<(4 + players.count / 2) { addBill() }
     }
@@ -142,7 +199,7 @@ struct CashChaseSimulation: ArcadeSimulation {
 
     private mutating func addCruiser() {
         let point = safestSpawn()
-        police.append(Cruiser(position: point))
+        police.append(Cruiser(body: .init(position: point)))
     }
 
     private mutating func addBill() {
@@ -160,6 +217,7 @@ struct CashChaseSimulation: ArcadeSimulation {
         while elapsed < end {
             let dt = min(1.0 / 60, end - elapsed)
             elapsed = min(end, elapsed + dt)
+            let before = vehicles
             for i in drivers.indices where drivers[i].active {
                 let input = inputs[drivers[i].id] ?? .idle
                 let speed = ChaseCity.onGrass(drivers[i].position) ? 190.0 : 345.0
@@ -171,7 +229,7 @@ struct CashChaseSimulation: ArcadeSimulation {
             }
             updatePolice(dt)
             collect(&events)
-            separateVehicles()
+            separateVehicles(before: before)
             checkCaptures(dt, events: &events)
         }
         if Self.duration - elapsed < 1e-8 { elapsed = Self.duration }
@@ -198,36 +256,55 @@ struct CashChaseSimulation: ArcadeSimulation {
         }
     }
 
-    /// The shift that moves `position` out of contact with `other`, if they touch.
-    private static func separation(of position: ArcadeVector, from other: ArcadeVector) -> ArcadeVector? {
-        let offset = position - other
-        guard offset.lengthSquared < vehicleSpacing * vehicleSpacing else { return nil }
-        let axis = offset.length > 0.001 ? offset.normalized() : ArcadeVector(x: 1, y: 0)
-        return axis * (vehicleSpacing - offset.length)
+    /// Every footprint in play, by seat and then by cruiser. Nil once a driver leaves.
+    private var vehicles: [ChaseFootprint?] {
+        get { drivers.map { $0.active ? $0.body : nil } + police.map(\.body) }
+        set {
+            for (index, body) in newValue.enumerated() {
+                guard let body else { continue }
+                if index < drivers.count {
+                    drivers[index].body = body
+                } else {
+                    police[index - drivers.count].body = body
+                }
+            }
+        }
     }
 
-    /// Resolve overlaps in stable seat order. Cruisers first spread out so every
-    /// car that adds to a capture is visible. They then yield to drivers so a
-    /// cruiser cannot pin a player against a wall during spawn protection.
-    private mutating func separateVehicles() {
-        for i in police.indices {
-            for j in 0..<i {
-                guard let shift = Self.separation(of: police[i].position, from: police[j].position) else { continue }
-                police[i].position = ChaseCity.move(police[i].position, by: shift * 0.5)
-                police[j].position = ChaseCity.move(police[j].position, by: shift * -0.5)
+    /// Push touching vehicles apart until none overlap. Equals share the push.
+    /// Police yield to drivers, so a cruiser only holds a driver up when a wall
+    /// stops it from giving way.
+    private mutating func separateVehicles(before: [ChaseFootprint?]) {
+        var bodies = vehicles
+        for _ in 0..<24 {
+            var settled = true
+            for i in bodies.indices {
+                for j in 0..<i {
+                    guard var upper = bodies[i], var lower = bodies[j],
+                          let push = upper.clearance(from: lower) else { continue }
+                    settled = false
+                    upper.slide(by: i >= drivers.count && j < drivers.count ? push : push * 0.5)
+                    // Whatever a wall stopped the first vehicle from giving falls to the other.
+                    if let rest = lower.clearance(from: upper) { lower.slide(by: rest) }
+                    if let rest = upper.clearance(from: lower) { upper.slide(by: rest) }
+                    bodies[i] = upper
+                    bodies[j] = lower
+                }
             }
+            if settled { break }
         }
-        for i in drivers.indices where drivers[i].active {
-            for j in 0..<i where drivers[j].active {
-                guard let shift = Self.separation(of: drivers[i].position, from: drivers[j].position) else { continue }
-                drivers[i].position = ChaseCity.move(drivers[i].position, by: shift * 0.5)
-                drivers[j].position = ChaseCity.move(drivers[j].position, by: shift * -0.5)
+        // In a jam with no room to give, vehicles stay where they last fitted.
+        var held = Set<Int>()
+        while let stuck = bodies.indices.first(where: { i in
+            !held.contains(i) && i < before.count && bodies.indices.contains { j in
+                guard i != j, let body = bodies[i], let other = bodies[j] else { return false }
+                return body.clearance(from: other) != nil
             }
-            for j in police.indices {
-                guard let shift = Self.separation(of: police[j].position, from: drivers[i].position) else { continue }
-                police[j].position = ChaseCity.move(police[j].position, by: shift)
-            }
+        }) {
+            held.insert(stuck)
+            bodies[stuck] = before[stuck]
         }
+        vehicles = bodies
     }
 
     private mutating func updatePolice(_ dt: Double) {
@@ -262,13 +339,13 @@ struct CashChaseSimulation: ArcadeSimulation {
             police[i].velocity += (police[i].aim * speed - police[i].velocity) * (dt * 5)
             police[i].position = ChaseCity.move(police[i].position, by: police[i].velocity * dt)
             for j in 0..<i where police[j].stun <= 0 {
-                let offset = police[i].position - police[j].position
                 let closing = police[i].velocity - police[j].velocity
-                guard offset.length < Self.vehicleSpacing, closing.length > 170,
-                      offset.dot(closing) < 0 else { continue }
+                guard closing.length > 170, (police[i].position - police[j].position).dot(closing) < 0,
+                      police[i].body.clearance(from: police[j].body) != nil else { continue }
                 for index in [i, j] {
-                    police[index].velocity = -police[index].velocity * 0.4
+                    // Stun first: it stops the rebound from turning the car round.
                     police[index].stun = 0.85
+                    police[index].velocity = -police[index].velocity * 0.4
                 }
                 break
             }
@@ -277,8 +354,10 @@ struct CashChaseSimulation: ArcadeSimulation {
 
     private mutating func checkCaptures(_ dt: Double, events: inout [ArcadeEvent]) {
         for i in drivers.indices where drivers[i].active && drivers[i].shield <= 0 {
-            let p = drivers[i].position
-            let close = police.filter { $0.stun <= 0 && $0.position.distance(to: p) < 51 }.count
+            let body = drivers[i].body
+            let close = police.filter {
+                $0.stun <= 0 && $0.body.clearance(from: body, margin: Self.captureReach) != nil
+            }.count
             drivers[i].pursuit = max(0, drivers[i].pursuit + dt * (close == 0 ? -2 : Double(close)))
             guard drivers[i].pursuit >= Self.captureTime else { continue }
             let spawn = safestSpawn()

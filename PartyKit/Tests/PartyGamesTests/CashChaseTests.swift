@@ -74,21 +74,58 @@ struct CashChaseTests {
         #expect(!game.isFinished)
     }
 
-    @Test func cruisersChasingOneDriverNeverShareASpot() {
-        var game = CashChaseSimulation(players: [ids[0]], seed: 11)
-        game.drivers[0].shield = 0
-        game.police[0].position = ChaseCity.crossings[7]
-        game.police[1].position = ChaseCity.crossings[7]
-        for _ in 0..<90 {
-            _ = game.step(deltaTime: 1.0 / 60, inputs: [:])
-            let gap = game.police[0].position.distance(to: game.police[1].position)
-            #expect(gap > CashChaseSimulation.vehicleSpacing - 0.001)
+    @Test func footprintsMatchTheDrawnCarFromEverySide() throws {
+        let car = ChaseFootprint(position: .zero)
+        func gap(_ x: Double, _ y: Double, heading: Double) -> Double? {
+            car.clearance(from: .init(position: .init(x: x, y: y), heading: heading))?.length
         }
+        // Nose to tail, side by side, and one car across the other's nose.
+        for (x, y, heading) in [(47.0, 0.0, 0.0), (0, 34, .pi), (40.5, 0, .pi / 2)] {
+            #expect(gap(x * 1.01, y * 1.01, heading: heading) == nil)
+            #expect(try #require(gap(x * 0.99, y * 0.99, heading: heading)) < 0.6)
+        }
+        // The corners of a turned car reach further than its sides.
+        #expect(gap(47.5, 0, heading: .pi / 4) != nil)
+        #expect(gap(53, 0, heading: .pi / 4) == nil)
+    }
+
+    @Test(arguments: [ArcadeVector(x: -584, y: 374), .init(x: 270, y: 110)])
+    func vehiclesNeverOverlapInAPileUp(target: ArcadeVector) {
+        let players = (0..<8).map { PlayerID($0) }
+        var game = CashChaseSimulation(players: players, seed: 3)
+        var overlaps = 0
+        while game.elapsed < 20 {
+            var inputs: [PlayerID: ArcadeInput] = [:]
+            for driver in game.drivers {
+                let route = ChaseCity.screen(ChaseCity.route(from: driver.position, to: target)).normalized()
+                inputs[driver.id] = ArcadeInput(axisX: route.x, axisY: route.y)
+            }
+            _ = game.step(deltaTime: 1.0 / 60, inputs: inputs)
+            let bodies = game.drivers.map(\.body) + game.police.map(\.body)
+            for i in bodies.indices {
+                overlaps += (0..<i).count { bodies[i].clearance(from: bodies[$0]) != nil }
+            }
+        }
+        #expect(overlaps == 0)
+    }
+
+    @Test func aDriverCanShoveAQueueOfCruisers() {
+        var game = CashChaseSimulation(players: [ids[0]], seed: 11)
+        let start = ArcadeVector(x: -400, y: 110)
+        game.drivers[0].position = start
+        for (index, x) in [-352.0, -304].enumerated() {
+            game.police[index].position = ArcadeVector(x: x, y: 110)
+        }
+        game.police.append(.init(body: .init(position: ArcadeVector(x: -256, y: 110))))
+        let right = ChaseCity.screen(ArcadeVector(x: 1, y: 0)).normalized()
+        // The driver is still protected, so the cruisers do not push back.
+        _ = game.step(deltaTime: 1, inputs: [ids[0]: ArcadeInput(axisX: right.x, axisY: right.y)])
+        #expect(game.drivers[0].position.x > start.x + 200)
     }
 
     @Test func onlyClosingCruisersCrashAndTheyRollBackBeforeSettingOff() {
         let middle = ChaseCity.crossings[7]
-        let side = ArcadeVector(x: 15, y: 0)
+        let side = ArcadeVector(x: 20, y: 0)
         var game = CashChaseSimulation(players: [ids[0]], seed: 11)
         // The driver is still protected, so neither cruiser steers.
         func meet(speed: Double) -> CashChaseSimulation {
@@ -104,10 +141,13 @@ struct CashChaseTests {
 
         game = meet(speed: 250)
         #expect(game.police.allSatisfy { $0.stun > 0 })
+        let headings = game.police.map(\.body.heading)
+        #expect(headings == [0, .pi])
         let impact = game.police.map(\.position.x)
         _ = game.step(deltaTime: 0.4, inputs: [:])
         #expect(game.police[0].position.x < impact[0] - 10)
         #expect(game.police[1].position.x > impact[1] + 10)
+        #expect(game.police.map(\.body.heading) == headings)
         _ = game.step(deltaTime: 0.6, inputs: [:])
         #expect(game.police.allSatisfy { $0.stun <= 0 && $0.velocity == .zero })
     }

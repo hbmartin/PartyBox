@@ -67,9 +67,9 @@ final class CashChaseRenderer: ArcadeRenderer {
         let indicator: SKShapeNode
         let mark: SKLabelNode
 
-        func position(at point: CGPoint, velocity: ArcadeVector) {
+        func position(at point: CGPoint, heading: Double) {
             body.position = point
-            if velocity.length > 1 { body.zRotation = velocity.angle }
+            body.zRotation = heading
             // Raise the roof toward screen-up regardless of which way the car faces.
             let rise = ArcadeVector(angle: .pi / 2 - ChaseCity.angle - body.zRotation, length: 6)
             deck.position = CGPoint(x: rise.x, y: rise.y)
@@ -174,10 +174,11 @@ final class CashChaseRenderer: ArcadeRenderer {
         let body = SKNode()
         body.zPosition = police ? 8 : 16
         ground.addChild(body)
-        box(body, "#181C26", -3, -4, 47, 30, -1).alpha = 0.55
-        box(body, "#202635", 0, 0, 47, 27, 0)
+        // The bumpers and wheels mark the edges that collisions use.
+        box(body, "#181C26", -3, -4, ChaseFootprint.length, 30, -1).alpha = 0.55
+        box(body, "#202635", 0, 0, ChaseFootprint.length, 27, 0)
         for axle in [-14.0, 14] {
-            box(body, "#111523", axle, 0, 10, 34, 1)
+            box(body, "#111523", axle, 0, 10, ChaseFootprint.width, 1)
         }
         let deck = SKNode()
         deck.zPosition = 2
@@ -222,8 +223,7 @@ final class CashChaseRenderer: ArcadeRenderer {
             cruisers.append(vehicle(color: .partyHex("#17212B"), police: true))
         }
         for (car, cop) in zip(cruisers, simulation.police) {
-            // A stunned cruiser rolls backwards, so keep the heading it crashed with.
-            car.position(at: scene.point(cop.position), velocity: cop.stun > 0 ? .zero : cop.velocity)
+            car.position(at: scene.point(cop.position), heading: cop.body.heading)
             if trails && cop.stun > 0 { smoke(at: cop.position) }
         }
         for (car, driver) in zip(cars, simulation.drivers) {
@@ -232,8 +232,8 @@ final class CashChaseRenderer: ArcadeRenderer {
             let ring = car.indicator
             ring.isHidden = !driver.active || (driver.shield <= 0 && driver.pursuit == 0)
             guard driver.active else { continue }
-            let turn = abs(arcadeAngleDifference(from: car.body.zRotation, to: driver.velocity.angle))
-            car.position(at: scene.point(driver.position), velocity: driver.velocity)
+            let turn = abs(arcadeAngleDifference(from: car.body.zRotation, to: driver.body.heading))
+            car.position(at: scene.point(driver.position), heading: driver.body.heading)
             car.mark.position = scene.point(driver.position + ArcadeVector(angle: .pi / 2 - ChaseCity.angle, length: 6))
             ring.position = car.body.position
             if !ring.isHidden {
