@@ -202,17 +202,21 @@ public struct PartyProjection: Sendable {
     }
 
     public func controlStatus(for playerID: PlayerID) -> PartyControlStatus {
-        PartyControlStatus(
+        let isReady = readyPlayerIDs.contains(playerID)
+        // A majority reached while the captain was still choosing doesn't start the Cup later by itself.
+        let hasSpentVote = isReady && readyCount >= requiredReadyCount
+        let voteCanStart = !hasSpentVote
+            && flow.majorityStarts(menuLayout: menuLayout, cupSetupSelection: cupSetupSelection)
+        return PartyControlStatus(
             captainID: captainID,
             isCaptain: playerID == captainID,
-            isReady: readyPlayerIDs.contains(playerID),
+            isReady: isReady,
             readyCount: readyCount,
             requiredReadyCount: requiredReadyCount,
             canToggleReady: playerID != captainID && canToggleReadiness && players.contains {
                 $0.id == playerID && $0.kind == .human && $0.isConnected
             },
-            captainStarts: canToggleReadiness
-                && !flow.majorityStarts(menuLayout: menuLayout, cupSetupSelection: cupSetupSelection)
+            captainStarts: canToggleReadiness && !voteCanStart
         )
     }
 

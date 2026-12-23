@@ -208,7 +208,8 @@ Stop and file a blocker if any step fails.
   READY on the guest phone from the results screen, and again after the captain opens the game menu.
   Nothing starts, and the guest phone says the captain starts. Moving to another game clears the ready
   mark, and only the captain or the TV starts it. Repeat in Party Cup setup with three games picked:
-  the guest’s READY starts the Cup only while the captain is on START PARTY CUP.
+  the guest’s READY starts the Cup only while the captain is on START PARTY CUP. If the guest was ready
+  before the captain got there, their phone says the captain starts, and the captain’s SELECT starts it.
 
 ### Game coverage
 

@@ -165,7 +165,7 @@ public struct PartyControlStatus: Codable, Equatable, Sendable {
     public let readyCount: Int
     public let requiredReadyCount: Int
     public let canToggleReady: Bool
-    /// Ready votes only inform the captain, who has to start the match.
+    /// This player's ready vote can't start the match, so the captain has to.
     public let captainStarts: Bool
 
     public init(
