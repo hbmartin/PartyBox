@@ -261,7 +261,7 @@ private struct CupSetupView: View {
                 .accessibilityIdentifier("host.cupSetup.action.\(index)")
             }
             PartyReadyStatus(snapshot: snapshot)
-            Text("SELECT TO ADD/REMOVE  •  PICK START PARTY CUP WHEN 3/3 ARE READY")
+            Text("SELECT TO ADD OR REMOVE  •  PICK START PARTY CUP AFTER CHOOSING THREE")
                 .font(.headline.monospaced().weight(.bold)).foregroundStyle(.white.opacity(0.68))
         }
         .padding(.horizontal, 44)
@@ -445,8 +445,8 @@ private struct PartyReadyStatus: View {
     let snapshot: PartyProjection
 
     var body: some View {
-        if snapshot.connectedHumanCount > 1 {
-            Text("READY \(snapshot.readyCount)/\(snapshot.requiredReadyCount)  •  CAPTAIN CAN START NOW")
+        if snapshot.connectedHumanCount > 1, !snapshot.readyStatus.isEmpty {
+            Text(snapshot.readyStatus)
                 .font(.headline.monospaced().weight(.bold))
                 .foregroundStyle(PartyTheme.lime)
                 .accessibilityIdentifier("host.ready.status")

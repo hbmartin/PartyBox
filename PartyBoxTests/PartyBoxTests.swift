@@ -2933,7 +2933,7 @@ struct PartyBoxTests {
 
                 coordinator.perform(.back, source: .controller(captainID))
                 try #require(coordinator.phase == .gameMenu)
-                let ready = try PartyBoxWireCodec.encode(ControllerCommand.menu(.select))
+                let ready = try PartyBoxWireCodec.encode(coordinator.controlStatusForTesting(guestID).selectCommand)
                 try #require(await guest.sendApplication(ready))
                 try await waitUntil { coordinator.readyPlayerIDs == [guestID] }
                 #expect(coordinator.readyCount == coordinator.requiredReadyCount)
@@ -2944,6 +2944,40 @@ struct PartyBoxTests {
                 coordinator.perform(.select)
                 #expect(coordinator.phase == .playing)
                 #expect(coordinator.menuSelection == 1)
+            }
+        }
+    }
+
+    @Test func staleGuestReadinessCannotStartAfterPromotion() async throws {
+        try await withDependencies {
+            $0.continuousClock = ContinuousClock()
+        } operation: {
+            let coordinator = isolatedHostCoordinator()
+            let captain = PartyClient(displayName: "Captain")
+            let guest = PartyClient(displayName: "Guest")
+            try await withHostCleanup(coordinator, clients: [captain, guest]) {
+                await coordinator.start()
+                let port = try #require(coordinator.host.port)
+                await captain.connect(host: "127.0.0.1", port: port)
+                await guest.connect(host: "127.0.0.1", port: port)
+                let guestID = try #require(guest.player?.id)
+                try await waitUntil { coordinator.connectedHumanCount == 2 }
+                coordinator.perform(.select)
+                let stale = coordinator.controlStatusForTesting(guestID).selectCommand
+                try #require(stale == .setReady(true))
+                await captain.interruptForTesting()
+                try await waitUntil { coordinator.captainID == guestID }
+                // Ordered TCP delivery makes the direction a barrier for both stale commands.
+                for command in [stale, .setReady(false), .menu(.down)] {
+                    let payload = try PartyBoxWireCodec.encode(command)
+                    try #require(await guest.sendApplication(payload))
+                }
+                try await waitUntil { coordinator.menuSelection == 1 }
+                #expect(coordinator.phase == .gameMenu)
+                #expect(coordinator.readyPlayerIDs.isEmpty)
+                let select = try PartyBoxWireCodec.encode(ControllerCommand.menu(.select))
+                try #require(await guest.sendApplication(select))
+                try await waitUntil { coordinator.phase == .playing }
             }
         }
     }

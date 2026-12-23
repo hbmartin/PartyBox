@@ -1707,7 +1707,8 @@ extension NetworkIntegrationTests {
       }
     }
 
-    @Test func expiredEarlyAcknowledgmentDoesNotRestoreUDP() async throws {
+    @Test(arguments: [16, 900])
+    func preFallbackAcknowledgmentDoesNotRestoreUDP(sendAtMilliseconds: Int) async throws {
       let clock = ManualTestClock()
       let datagrams = StalledDatagrams()
       let fallback = StalledDatagrams()
@@ -1724,7 +1725,9 @@ extension NetworkIntegrationTests {
         ) { transport, connectionID in
           let start = clock.now
           try await clock.waitForSleep(until: start.advanced(by: interval))
-          clock.advance(to: start.advanced(by: interval))
+          // At completion the 16 ms acknowledgment has expired, while the 900 ms one is
+          // still fresh. Both precede the sequence floor established at 1,000 ms.
+          clock.advance(to: start.advanced(by: .milliseconds(sendAtMilliseconds)))
           try await waitUntilAsync { await datagrams.isHolding(0) }
           await transport.acknowledgeUDP(sequence: 0, connectionID: connectionID)
           try await clock.waitForSleep(until: clock.now.advanced(by: interval))
@@ -1736,6 +1739,12 @@ extension NetworkIntegrationTests {
           await datagrams.release(0)
           try await waitUntilAsync { await transport.outstandingUDPWrites == 0 }
           #expect(await transport.usesTCPFallbackForTesting(connectionID: connectionID) == true)
+          await fallback.releaseAll()
+          try await clock.waitForSleep(until: clock.now.advanced(by: interval))
+          clock.advance(to: start.advanced(by: .milliseconds(1_100)))
+          try await clock.waitForSleep(until: clock.now.advanced(by: interval))
+          // The next tick reserves both a fresh UDP probe and a TCP input.
+          #expect(await transport.inputSequenceForTesting(connectionID: connectionID) == 4)
         }
       } cleanup: {
         await datagrams.releaseAll()

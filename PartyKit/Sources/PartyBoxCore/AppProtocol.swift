@@ -159,14 +159,37 @@ public struct MenuLayout: Codable, Equatable, Sendable {
 }
 
 public struct PartyControlStatus: Codable, Equatable, Sendable {
+    public enum ReadyMode: String, Codable, Sendable {
+        case freePlay, cupSelection, cup
+
+        public func summary(ready: Int, required: Int) -> String {
+            switch self {
+            case .freePlay: "\(ready) READY"
+            case .cupSelection, .cup: "\(ready) READY  •  \(required) REQUIRED"
+            }
+        }
+    }
+
     public let captainID: PlayerID?
     public let isCaptain: Bool
     public let isReady: Bool
     public let readyCount: Int
     public let requiredReadyCount: Int
     public let canToggleReady: Bool
-    /// This player's ready vote can't start the match, so the captain has to.
+    /// This player's current vote cannot start the match.
     public let captainStarts: Bool
+    /// Hosts that supply a mode also understand explicit readiness commands.
+    public let readyMode: ReadyMode?
+
+    public var selectCommand: ControllerCommand {
+        guard !isCaptain, canToggleReady, readyMode != nil else { return .menu(.select) }
+        return .setReady(!isReady)
+    }
+
+    public var readySummary: String {
+        readyMode?.summary(ready: readyCount, required: requiredReadyCount)
+            ?? "READY \(readyCount)/\(requiredReadyCount)"
+    }
 
     public init(
         captainID: PlayerID?,
@@ -175,7 +198,8 @@ public struct PartyControlStatus: Codable, Equatable, Sendable {
         readyCount: Int,
         requiredReadyCount: Int,
         canToggleReady: Bool = false,
-        captainStarts: Bool = false
+        captainStarts: Bool = false,
+        readyMode: ReadyMode? = nil
     ) {
         self.captainID = captainID
         self.isCaptain = isCaptain
@@ -184,10 +208,11 @@ public struct PartyControlStatus: Codable, Equatable, Sendable {
         self.requiredReadyCount = max(0, requiredReadyCount)
         self.canToggleReady = canToggleReady
         self.captainStarts = captainStarts
+        self.readyMode = readyMode
     }
 
     private enum CodingKeys: String, CodingKey {
-        case captainID, isCaptain, isReady, readyCount, requiredReadyCount, canToggleReady, captainStarts
+        case captainID, isCaptain, isReady, readyCount, requiredReadyCount, canToggleReady, captainStarts, readyMode
     }
 
     public init(from decoder: any Decoder) throws {
@@ -199,7 +224,8 @@ public struct PartyControlStatus: Codable, Equatable, Sendable {
             readyCount: try values.decode(Int.self, forKey: .readyCount),
             requiredReadyCount: try values.decode(Int.self, forKey: .requiredReadyCount),
             canToggleReady: try values.decodeIfPresent(Bool.self, forKey: .canToggleReady) ?? false,
-            captainStarts: try values.decodeIfPresent(Bool.self, forKey: .captainStarts) ?? false
+            captainStarts: try values.decodeIfPresent(Bool.self, forKey: .captainStarts) ?? false,
+            readyMode: try values.decodeIfPresent(ReadyMode.self, forKey: .readyMode)
         )
     }
 
@@ -295,6 +321,7 @@ public enum SpectatorAction: Codable, Equatable, Sendable {
 public enum ControllerCommand: Codable, Equatable, Sendable {
     case lobby(LobbyAction)
     case menu(MenuAction)
+    case setReady(Bool)
     case game(GameActionEnvelope)
     case spectator(SpectatorAction)
 }
