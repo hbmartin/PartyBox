@@ -274,7 +274,8 @@ motion in PartyPad settings.
   that a stroke that starts inside a steering pad steers without scrolling.
 - [ ] **CTRL-02 — Touch edges:** Drag from the center to every edge and corner of each analog/track
   control. Values reach their intended extremes smoothly. With the default touch style, Pong and Last
-  Light hold their place after release.
+  Light hold their place after release. Pong shows a paddle on a track and Last Light a small arena map;
+  the paddle and marker reach the edges and match the TV with Touch, Swipe and Motion.
 - [ ] **CTRL-03 — Multi-touch and interruption:** Add an extra finger, receive a notification, or brush
   the screen edge during play. Input must not become stuck after the interruption ends.
 - [ ] **CTRL-04 — Steering source and calibration:** Choose Motion, hold the phone in the instructed

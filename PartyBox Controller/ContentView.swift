@@ -632,18 +632,30 @@ private struct AxisSurface: View {
                 let height = max(proxy.size.height, 1)
                 let knobDiameter = AxisSurfaceGeometry.knobDiameter
                 let knobRadius = knobDiameter / 2
+                let marker = CGPoint(
+                    x: (CGFloat(coordinator.client.inputAxisX) + 1) * 0.5 * max(width - knobDiameter, 0) + knobRadius,
+                    y: component.binding == .twoDimensional
+                        ? (1 - CGFloat(coordinator.client.inputAxisY)) * 0.5 * max(height - knobDiameter, 0) + knobRadius
+                        : height / 2
+                )
                 ZStack {
-                    RoundedRectangle(cornerRadius: 28).fill(.white.opacity(0.1))
-                    if behavior == .thumbStick, !coordinator.usesMotionSteering {
-                        thumbStick(restingAt: CGPoint(x: width / 2, y: height / 2))
-                            .clipShape(RoundedRectangle(cornerRadius: 28))
-                    } else {
-                        knob.position(
-                            x: (CGFloat(coordinator.client.inputAxisX) + 1) * 0.5 * max(width - knobDiameter, 0) + knobRadius,
-                            y: component.binding == .twoDimensional
-                                ? (1 - CGFloat(coordinator.client.inputAxisY)) * 0.5 * max(height - knobDiameter, 0) + knobRadius
-                                : height / 2
+                    switch AxisPadStyle(component) {
+                    case .track:
+                        PaddleTrack(
+                            marker: marker, accent: accent,
+                            symbol: coordinator.currentPlayer?.mark.systemImageName
                         )
+                    case .arena:
+                        ArenaMap(marker: marker, size: CGSize(width: width, height: height), accent: accent)
+                        knob.position(marker)
+                    case .direction:
+                        RoundedRectangle(cornerRadius: 28).fill(.white.opacity(0.1))
+                        if behavior == .thumbStick, !coordinator.usesMotionSteering {
+                            thumbStick(restingAt: CGPoint(x: width / 2, y: height / 2))
+                                .clipShape(RoundedRectangle(cornerRadius: 28))
+                        } else {
+                            knob.position(marker)
+                        }
                     }
                 }
                 .contentShape(Rectangle())

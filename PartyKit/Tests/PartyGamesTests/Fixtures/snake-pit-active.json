@@ -27,7 +27,7 @@
         "_0" : {
           "downLabel" : "DOWN",
           "id" : "snake.direction",
-          "instruction" : "TAP OR SWIPE TO TURN",
+          "instruction" : "TAP AN ARROW TO TURN",
           "leftLabel" : "LEFT",
           "rightLabel" : "RIGHT",
           "upLabel" : "UP"

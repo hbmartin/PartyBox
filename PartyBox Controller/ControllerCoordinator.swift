@@ -856,7 +856,7 @@ final class ControllerCoordinator {
                 accentColorHex: currentPlayer.colorHex,
                 components: [
                     .text(.init(id: "snake.rule", text: "TURN • CUT THEM OFF • THREE LIVES", style: .caption)),
-                    .directionPad(.init(id: "snake.direction", instruction: "TAP OR SWIPE TO TURN")),
+                    .directionPad(.init(id: "snake.direction", instruction: "TAP AN ARROW TO TURN")),
                 ]
             )
             presentation.layout = .game(.init(gameID: "snake-pit", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))

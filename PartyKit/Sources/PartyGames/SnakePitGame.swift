@@ -17,7 +17,7 @@ struct SnakePitGame: PartyGame {
 
     static let controls: [ScreenComponent] = [
         .text(.init(id: "snake.rule", text: "TURN • CUT THEM OFF • THREE LIVES", style: .caption, tint: .secondary)),
-        .directionPad(.init(id: "snake.direction", instruction: "TAP OR SWIPE TO TURN")),
+        .directionPad(.init(id: "snake.direction", instruction: "TAP AN ARROW TO TURN")),
     ]
 
     func makeSession(context: GameSessionContext, onEvents: @escaping @MainActor ([GameEvent]) -> Void) -> any PartyGameSession {
