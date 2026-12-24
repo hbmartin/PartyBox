@@ -153,13 +153,23 @@ final class ControllerCoordinator {
     }
     var usesMotionSteering: Bool { motionControlEnabled && canUseMotionSteering }
     var touchGestureGeneration: Int { input.touchGestureGeneration }
-    /// Swipe (trackpad) touch style: arrow pads become swipe pads and drag
-    /// surfaces move relatively instead of jumping to the finger.
+    var arrowPadEnabled: Bool {
+        didSet {
+            guard oldValue != arrowPadEnabled else { return }
+            defaults.set(arrowPadEnabled, forKey: "partybox.arrowPadEnabled")
+            if controllerScreen?.components.contains(where: { if case .directionPad = $0 { true } else { false } }) == true {
+                resetTouchGestures()
+            }
+        }
+    }
+    /// Swipe (trackpad) applies only to axis surfaces.
     var swipeControlsEnabled: Bool {
         didSet {
             guard oldValue != swipeControlsEnabled else { return }
             defaults.set(swipeControlsEnabled, forKey: "partybox.swipeControlsEnabled")
-            if !usesMotionSteering { resetTouchGestures() }
+            if !usesMotionSteering, let controllerScreen, SwipeGestureInterpreter.offersTouchStyle(controllerScreen) {
+                resetTouchGestures()
+            }
         }
     }
     var deviceEffectsEnabled: Bool {
@@ -228,6 +238,7 @@ final class ControllerCoordinator {
         Self.resetLegacyMotionCalibration(in: defaults)
         Self.migrateMotionCalibrationProjection(in: defaults)
         motionControlEnabled = defaults.bool(forKey: "partybox.motionControlEnabled")
+        arrowPadEnabled = defaults.bool(forKey: "partybox.arrowPadEnabled")
         swipeControlsEnabled = defaults.bool(forKey: "partybox.swipeControlsEnabled")
         deviceEffectsEnabled = defaults.object(forKey: "partybox.deviceEffectsEnabled") as? Bool ?? true
         hapticsEnabled = defaults.object(forKey: "partybox.hapticsEnabled") as? Bool ?? true
@@ -803,6 +814,7 @@ final class ControllerCoordinator {
         presentation.roster = players
         // Fixtures fully determine the touch style so scenarios never leak into each other.
         swipeControlsEnabled = scenario.hasSuffix("-swipe")
+        arrowPadEnabled = scenario == "snake-pit-arrows"
         switch scenario {
         case "empty-picker": client.configureFixture(state: .browsing)
         case "populated-picker": client.configureFixture(state: .browsing, hosts: [host, incompatible].compactMap { $0 })
@@ -849,7 +861,7 @@ final class ControllerCoordinator {
                 ]
             )
             presentation.layout = .game(.init(gameID: "pong", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
-        case "snake-pit", "snake-pit-swipe":
+        case "snake-pit", "snake-pit-arrows":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: currentPlayer)
             let screen = ControllerScreen(
                 accessibilityID: "controller.layout.snake-pit",

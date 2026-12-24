@@ -1239,14 +1239,18 @@ struct PartyBox_ControllerTests {
         #expect(outward.x == -1 && outward.y == 0)
     }
 
-    @Test func touchStyleAppliesToDirectionPadsAndSteeringSurfaces() {
+    @Test func touchStyleOnlyAppliesToSteeringSurfaces() {
         let pad = ControllerScreen(accessibilityID: "pad", accentColorHex: "#32E6FF", components: [
             .directionPad(.init(id: "snake.direction", instruction: "TURN")),
         ])
         let flap = ControllerScreen(accessibilityID: "flap", accentColorHex: "#32E6FF", components: [
             .actionButton(.init(id: "sky.flap", label: "FLAP", route: .game("sky.flap"))),
         ])
-        #expect(SwipeGestureInterpreter.offersTouchStyle(pad))
+        let steering = ControllerScreen(accessibilityID: "stick", accentColorHex: "#32E6FF", components: [
+            .axisSurface(.init(id: "stick", binding: .twoDimensional, instruction: "DRAG")),
+        ])
+        #expect(SwipeGestureInterpreter.offersTouchStyle(steering))
+        #expect(!SwipeGestureInterpreter.offersTouchStyle(pad))
         #expect(!SwipeGestureInterpreter.offersTouchStyle(flap))
     }
 

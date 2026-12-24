@@ -48,7 +48,7 @@ final class PartyBox_ControllerUITests: XCTestCase {
     @MainActor func testPaddleRightLayout() { assertLayout("paddle-right", identifier: "controller.layout.paddle.right") }
     @MainActor func testPongBenchLayout() { assertLayout("pong-bench", identifier: "controller.layout.pong.bench") }
     @MainActor func testSnakePitLayout() { assertLayout("snake-pit", identifier: "controller.layout.snake-pit") }
-    @MainActor func testSnakePitSwipeLayout() { assertLayout("snake-pit-swipe", identifier: "controller.layout.snake-pit") }
+    @MainActor func testSnakePitArrowsLayout() { assertLayout("snake-pit-arrows", identifier: "controller.layout.snake-pit") }
     @MainActor func testLastLightLayout() { assertLayout("last-light", identifier: "controller.layout.last-light") }
     @MainActor func testBumperBrawlLayout() { assertLayout("bumper-brawl", identifier: "controller.layout.bumper-brawl") }
     @MainActor func testPaintRushLayout() { assertLayout("paint-rush", identifier: "controller.layout.paint-rush") }
@@ -96,15 +96,13 @@ final class PartyBox_ControllerUITests: XCTestCase {
             XCTAssertEqual(element("controller.spectator.position", in: app).label, "#2 IN QUEUE")
         case "pong-bench":
             XCTAssertEqual(element("pong.bench.position", in: app).label, "ON DECK  #1")
-        case "snake-pit":
+        case "snake-pit-arrows":
             for direction in ["up", "down", "left", "right"] {
                 XCTAssertTrue(element("snake.direction.\(direction)", in: app).exists)
             }
-            XCTAssertEqual(element("controller.touchStyle.toggle", in: app).value as? String, "buttons")
-        case "snake-pit-swipe":
+        case "snake-pit":
             XCTAssertTrue(element("snake.direction.swipe", in: app).exists)
             XCTAssertFalse(element("snake.direction.up", in: app).exists)
-            XCTAssertEqual(element("controller.touchStyle.toggle", in: app).value as? String, "swipe")
         case "last-light":
             XCTAssertTrue(element("light.steer", in: app).exists)
         case "bumper-brawl":
@@ -136,30 +134,32 @@ final class PartyBox_ControllerUITests: XCTestCase {
     }
 
     @MainActor
-    func testGameControlsScrollAtLargestAccessibilityTextSize() {
+    func testPlayMenuAndDashAtLargestAccessibilityTextSize() {
         let app = launch(scenario: "bumper-brawl", additional: [
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
         ])
         defer { app.terminate() }
         let dash = element("bumper.dash", in: app)
-        let touchStyle = element("controller.touchStyle.toggle", in: app)
-        let scroll = app.scrollViews.firstMatch
-        XCTAssertTrue(scroll.waitForExistence(timeout: 5))
+        XCTAssertTrue(dash.waitForExistence(timeout: 5))
+        XCTAssertFalse(element("controller.settings.open", in: app).exists)
+        XCTAssertEqual(dash.value as? String, "0")
+        app.twoFingerTap()
+        XCTAssertEqual(dash.value as? String, "1")
+        let menu = element("controller.play.menu", in: app)
+        XCTAssertTrue(menu.isHittable)
+        menu.tap()
+        XCTAssertTrue(element("controller.settings.disconnect", in: app).waitForExistence(timeout: 3))
+        XCTAssertTrue(element("controller.settings.touchStyle", in: app).exists)
+    }
 
-        func reveal(_ control: XCUIElement) {
-            for _ in 0..<5 where !control.isHittable {
-                let lowerGutter = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.85))
-                let upperGutter = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.20))
-                lowerGutter.press(forDuration: 0.05, thenDragTo: upperGutter)
-            }
-            XCTAssertTrue(control.isHittable)
-        }
-
-        reveal(dash)
-        dash.tap()
-        reveal(touchStyle)
-        touchStyle.tap()
-        XCTAssertEqual(touchStyle.value as? String, "swipe")
+    @MainActor
+    func testFlapAnywhere() {
+        let app = launch(scenario: "sky-hop")
+        defer { app.terminate() }
+        let flap = element("sky.flap", in: app)
+        XCTAssertTrue(flap.waitForExistence(timeout: 5))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.22)).tap()
+        XCTAssertEqual(flap.value as? String, "1")
     }
 
     @MainActor
@@ -183,7 +183,7 @@ final class PartyBox_ControllerUITests: XCTestCase {
             defer { app.terminate() }
             let pad = element(identifier, in: app)
             XCTAssertTrue(pad.waitForExistence(timeout: 5))
-            let center = pad.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            let center = app.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.15))
             center.press(forDuration: 0.05, thenDragTo: center.withOffset(CGVector(dx: 80, dy: 0)))
             let value = try XCTUnwrap(pad.value as? String)
             if recenters {

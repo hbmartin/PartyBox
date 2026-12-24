@@ -8,8 +8,8 @@ to Sentry.
 The library has eight fast arcade games: **Four-Way Pong**, **Snake Pit**, **Last Light**,
 **Bumper Brawl**, **Paint Rush**, **Sky Hop**, **Hot Fuse**, and the **Cash Chase** police pursuit. Every game
 supports one to eight players (Pong seats four and rotates the rest in from a winner-stays bench), bots can
-fill the room, and a three-event **Party Cup** awards persistent trophies. Touch is the controller default,
-with an optional swipe (trackpad) touch style; players can also opt into calibrated motion controls.
+fill the room, and a three-event **Party Cup** awards persistent trophies. Touch anywhere during play. Snake Pit defaults to swipes. The corner menu offers arrows,
+trackpad steering and calibrated motion controls.
 Phones also provide brief, gentle private color and haptic cues—never torch or distributed audio.
 
 > **▶ New here? Read [QUICKSTART.md](QUICKSTART.md).** It covers setup and signing, both host paths

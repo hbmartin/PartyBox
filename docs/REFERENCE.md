@@ -90,7 +90,7 @@ PartyPad controller (`PartyBox Controller` target):
 | `--defaults-suite <name>` | Isolate `UserDefaults` |
 | `--disable-effects` | Suppress haptics |
 | `--disable-animations`, `--seed`, `--ui-testing` | As above |
-| `--scenario <name>` | Static UI fixture: `empty-picker`, `populated-picker`, `connecting`, `menu`, `paddle-bottom`/`-top`/`-left`/`-right`, `pong-bench`, one per game (`snake-pit`, `last-light`, `bumper-brawl`, `paint-rush`, `sky-hop`, `hot-fuse`, `cash-chase`; append `-swipe`, e.g. `snake-pit-swipe`, for the swipe touch style), `spectator`, `game-over`, `reconnecting`, `full-rejection`, `version-rejection`, `local-network-denial`, `connection-loss` |
+| `--scenario <name>` | Static UI fixture: `empty-picker`, `populated-picker`, `connecting`, `menu`, `paddle-bottom`/`-top`/`-left`/`-right`, `pong-bench`, one per game (`snake-pit`, `last-light`, `bumper-brawl`, `paint-rush`, `sky-hop`, `hot-fuse`, `cash-chase`; use `snake-pit-arrows` for arrows and `last-light-swipe` or `bumper-brawl-swipe` for trackpad controls), `spectator`, `game-over`, `reconnecting`, `full-rejection`, `version-rejection`, `local-network-denial`, `connection-loss` |
 
 > `--bot-count 4 --host-name "Test PartyBox"` on the host is the fastest way to confirm a full four-player
 > match works before anyone shows up.

@@ -1,0 +1,116 @@
+import CoreGraphics
+import Dependencies
+import Foundation
+import PartyBoxCore
+import Testing
+@testable import PartyBox_Controller
+
+@MainActor
+struct PlaySurfaceTests {
+    let stick = AxisSurfaceComponent(id: "stick", binding: .twoDimensional, instruction: "", swipe: .heading)
+    let dash = ActionButtonComponent(id: "button", label: "DASH", route: .game("dash"))
+    let pad = DirectionPadComponent(id: "pad", instruction: "")
+
+    @Test func fixturesChooseOnlySupportedLayouts() throws {
+        let suite = "PlaySurfaceTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func mode(_ scenario: String) throws -> PlayMode? {
+            let controller = withDependencies {
+                $0.continuousClock = ContinuousClock()
+            } operation: {
+                ControllerCoordinator(
+                    defaults: defaults, configuration: .init(arguments: ["PartyPad", "--ui-testing", "--scenario", scenario])
+                )
+            }
+            let screen = try #require(controller.controllerScreen)
+            return PlayMode(screen, arrows: controller.arrowPadEnabled)
+        }
+        for name in ["paint-rush", "hot-fuse", "cash-chase"] {
+            guard case .stick(_, nil) = try mode(name) else { Issue.record("Expected a stick for \(name)"); continue }
+        }
+        for name in ["last-light", "paddle-bottom"] {
+            guard case .place = try mode(name) else { Issue.record("Expected a place pad for \(name)"); continue }
+        }
+        guard case .stick(_, .some) = try mode("bumper-brawl"),
+              case .swipe = try mode("snake-pit"),
+              case .arrows = try mode("snake-pit-arrows"),
+              case .tap = try mode("sky-hop") else {
+            Issue.record("Wrong press or direction layout")
+            return
+        }
+        #expect(try mode("spectator") == nil)
+        #expect(try mode("pong-bench") == nil)
+        for extra in [ScreenComponent.directionPad(pad), .axisSurface(stick),
+                      .actionButton(.init(id: "reaction", label: "!", route: .spectatorReaction))] {
+            let screen = ControllerScreen(accessibilityID: "mixed", accentColorHex: "#000000",
+                                          components: [.axisSurface(stick), extra])
+            #expect(PlayMode(screen, arrows: false) == nil)
+        }
+    }
+
+    private func send(
+        _ input: inout PlaySurfaceInterpreter, _ id: Int, _ phase: GameplayTouchSurface.Phase,
+        _ x: CGFloat = 100, _ y: CGFloat = 120
+    ) -> PlaySurfaceInterpreter.Output? {
+        input.handle(id, phase, at: CGPoint(x: x, y: y),
+                     bounds: CGRect(x: 0, y: 0, width: 400, height: 800),
+                     pad: CGRect(x: 30, y: 200, width: 340, height: 400), current: (0, 0))
+    }
+
+    @Test func steeringFingerOwnsTheStickUntilReleaseOrCancellation() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
+        #expect(send(&input, 1, .began) == .axes(0, 0))
+        #expect(send(&input, 1, .moved, 130) == .axes(0.5, 0))
+        #expect(send(&input, 2, .began) == .press("dash"))
+        #expect(send(&input, 2, .moved) == nil)
+        #expect(send(&input, 1, .moved, 160) == .axes(1, 0))
+        #expect(send(&input, 1, .ended) == .axes(0, 0))
+        #expect(send(&input, 2, .moved) == nil)
+        #expect(send(&input, 3, .began) == .axes(0, 0))
+        #expect(send(&input, 3, .cancelled) == .axes(0, 0))
+        var solo = PlaySurfaceInterpreter(mode: .stick(stick, nil), trackpad: false, motion: false)
+        _ = send(&solo, 1, .began)
+        #expect(send(&solo, 2, .began) == nil)
+    }
+
+    @Test func motionAndTapGamesPressOnEveryTouchDown() {
+        for mode in [PlayMode.stick(stick, dash), .tap(dash)] {
+            var input = PlaySurfaceInterpreter(mode: mode, trackpad: false, motion: true)
+            for id in 1...3 {
+                #expect(send(&input, id, .began) == .press("dash"))
+                #expect(send(&input, id, .moved) == nil)
+                #expect(send(&input, id, .ended) == nil)
+            }
+        }
+    }
+
+    @Test func swipeFingersKeepIndependentAnchors() {
+        var input = PlaySurfaceInterpreter(mode: .swipe(pad), trackpad: false, motion: false)
+        _ = send(&input, 1, .began)
+        _ = send(&input, 2, .began, 300, 500)
+        #expect(send(&input, 1, .moved, 140) == .turn("pad", "right"))
+        _ = send(&input, 1, .cancelled)
+        #expect(send(&input, 2, .moved, 300, 450) == .turn("pad", "up"))
+        #expect(send(&input, 1, .moved, 100) == nil)
+    }
+
+    @Test func placeClampsToTheDrawnAreaAndPersists() {
+        let axis = AxisSurfaceComponent(id: "place", binding: .twoDimensional, instruction: "")
+        var input = PlaySurfaceInterpreter(mode: .place(axis), trackpad: false, motion: false)
+        #expect(send(&input, 1, .began, 10, 30) == .axes(-1, 1))
+        #expect(send(&input, 2, .began, 200, 400) == nil)
+        #expect(send(&input, 1, .moved, 200, 400) == .axes(0, 0))
+        #expect(send(&input, 1, .moved, 390, 750) == .axes(1, -1))
+        #expect(send(&input, 1, .ended) == nil)
+    }
+
+    @Test func trackpadHeadingPersistsUntilTap() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, nil), trackpad: true, motion: false)
+        #expect(send(&input, 1, .began) == nil)
+        #expect(send(&input, 1, .moved, 160) == .axes(1, 0))
+        #expect(send(&input, 1, .ended) == nil)
+        _ = send(&input, 2, .began)
+        #expect(send(&input, 2, .ended) == .axes(0, 0))
+    }
+}
