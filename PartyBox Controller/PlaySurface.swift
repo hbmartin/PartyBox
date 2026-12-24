@@ -61,6 +61,7 @@ struct PlaySurfaceInterpreter {
     enum Output: Equatable {
         case axes(Float, Float)
         case press(String)
+        case steerAndPress(Float, Float, String)
         case turn(String, String)
     }
 
@@ -73,7 +74,7 @@ struct PlaySurfaceInterpreter {
     private var steeringFinger: Int?
     private var dashedDuringStroke = false
     private var edgeContacts: [Int: CGPoint] = [:]
-    private var possibleDash: (finger: Int, origin: CGPoint)?
+    private var interior: (finger: Int, origin: CGPoint, pressed: Bool)?
     private var directions: [Int: SwipeGestureInterpreter.DirectionTracker] = [:]
     private var heading = SwipeGestureInterpreter.HeadingTracker()
     private var lastLocation: CGPoint?
@@ -98,20 +99,27 @@ struct PlaySurfaceInterpreter {
                 var tracker = SwipeGestureInterpreter.DirectionTracker()
                 _ = tracker.update(to: point)
                 directions[finger] = tracker
-            case .moved:
-                if let direction = directions[finger]?.update(to: point) {
-                    edges = [.direction]
-                    return .turn(pad.id, direction)
+            case .moved, .ended:
+                guard var tracker = directions[finger], let start = tracker.anchor else { return nil }
+                // A chevron is a tap target only until the finger starts a flick.
+                let target = tracker.lastDirection == nil ? TurnTarget.hit(start, in: bounds) : nil
+                if phase == .ended, target == nil {
+                    directions[finger] = nil
+                    return nil
                 }
-            case .ended, .cancelled:
-                guard let tracker = directions.removeValue(forKey: finger),
-                      phase == .ended, tracker.lastDirection == nil, let start = tracker.anchor,
-                      let target = TurnTarget.hit(start, in: bounds),
-                      TurnTarget.hit(point, in: bounds) == target,
-                      hypot(point.x - start.x, point.y - start.y) < SwipeGestureInterpreter.turnThreshold
-                else { return nil }
-                edges = [.direction]
-                return .turn(pad.id, target.rawValue)
+                let threshold: CGFloat = target == nil ? SwipeGestureInterpreter.turnThreshold : 8
+                let turn = tracker.update(to: point, threshold: threshold)
+                directions[finger] = phase == .ended ? nil : tracker
+                if let turn {
+                    edges = [.direction]
+                    return .turn(pad.id, turn)
+                }
+                if phase == .ended, let target, TurnTarget.hit(point, in: bounds) == target {
+                    edges = [.direction]
+                    return .turn(pad.id, target.rawValue)
+                }
+            case .cancelled:
+                directions[finger] = nil
             }
             return nil
         case .tap(let button):
@@ -137,90 +145,98 @@ struct PlaySurfaceInterpreter {
         finger: Int, phase: GameplayTouchSurface.Phase,
         point: CGPoint, bounds: CGRect, area: CGRect, current: (x: Float, y: Float)
     ) -> Output? {
-        // An idle bezel contact could be a steering thumb or a grip. Keep each
-        // landing independent until a deliberate drag identifies the owner.
-        var landing: CGPoint?
+        // While a short outward push is steering, keep other landings eligible
+        // for a deliberate drag. A normal stroke owns the stick until release.
         if phase == .began {
-            let atBezel = !bounds.insetBy(dx: 10, dy: 10).contains(point)
-            // Only an interior drag may displace a short outward push.
-            if let owner = steeringFinger, edgeContacts[owner] == nil || atBezel {
-                dashedDuringStroke = button != nil
-                return press(button)
+            if let owner = steeringFinger, edgeContacts[owner] == nil {
+                return dash(button)
             }
-            if atBezel {
+            if let thumb = interior {
+                let replacingTilt = steeringFinger != nil
+                startStroke(axis, finger: thumb.finger, origin: thumb.origin, area: area, bounds: bounds, current: current)
+                return dash(button, after: replacingTilt ? .axes(0, 0) : nil)
+            }
+            if !bounds.insetBy(dx: 10, dy: 10).contains(point) {
                 if edgeContacts.isEmpty { dashedDuringStroke = false }
                 edgeContacts[finger] = point
-                return nil
+                return steeringFinger == nil ? nil : dash(button)
             }
-            // A short outward drag can reach full speed without proving this
-            // is the player's thumb. Let an interior touch take precedence.
-            if button == nil || possibleDash != nil {
-                steeringFinger = nil
-                stick.end()
-            }
-            // A further tap disambiguates a stationary interior thumb from the grip.
-            if let thumb = possibleDash {
-                possibleDash = nil
+            if !edgeContacts.isEmpty, button == nil, steeringFinger == nil {
                 edgeContacts.removeAll()
-                _ = updateAxis(axis, finger: thumb.finger, phase: .began, point: thumb.origin,
-                               area: area, current: current, physicalBounds: bounds)
-                dashedDuringStroke = true
-                return press(button)
             }
-            if !edgeContacts.isEmpty, button != nil {
-                possibleDash = (finger, point)
-                return trackpad || steeringFinger != nil ? nil : .axes(0, 0)
+            if !edgeContacts.isEmpty {
+                interior = (finger, point, steeringFinger != nil)
+                if steeringFinger != nil { return dash(button) }
+                return trackpad ? nil : .axes(0, 0)
             }
-            edgeContacts.removeAll()
-        } else if let tap = possibleDash, tap.finger == finger {
-            let moved = hypot(point.x - tap.origin.x, point.y - tap.origin.y) >= 6
+        } else if let thumb = interior, thumb.finger == finger {
+            let moved = hypot(point.x - thumb.origin.x, point.y - thumb.origin.y) >= 6
             if phase == .moved, !moved { return nil }
-            possibleDash = nil
-            if phase == .ended, !moved {
-                dashedDuringStroke = true
-                return press(button)
+            interior = nil
+            if phase == .ended, !moved, !thumb.pressed {
+                // A resting bezel contact alone doesn't turn a Swipe stop into DASH.
+                return trackpad ? .axes(0, 0) : dash(button)
             }
             guard phase == .moved else { return nil }
-            if let owner = steeringFinger {
-                guard edgeContacts[owner] != nil else { return nil }
-                steeringFinger = nil
-                stick.end()
-            }
-            landing = tap.origin
-            edgeContacts.removeAll()
+            startStroke(axis, finger: finger, origin: thumb.origin, area: area, bounds: bounds, current: current)
         } else if let origin = edgeContacts[finger] {
-            guard phase == .moved else {
+            let distance = hypot(point.x - origin.x, point.y - origin.y)
+            if phase != .moved {
                 edgeContacts[finger] = nil
-                if trackpad, phase == .ended, edgeContacts.isEmpty, possibleDash == nil,
-                   !dashedDuringStroke, hypot(point.x - origin.x, point.y - origin.y) < SwipeGestureInterpreter.headingThreshold {
+                if trackpad, phase == .ended, edgeContacts.isEmpty, interior == nil,
+                   !dashedDuringStroke, distance < SwipeGestureInterpreter.headingThreshold {
                     return .axes(0, 0)
                 }
-                guard steeringFinger == finger else { return nil }
-                return updateAxis(axis, finger: finger, phase: phase, point: point,
-                                  area: area, current: current, physicalBounds: bounds)
+            } else if steeringFinger == finger {
+                if distance >= ThumbStickTracker.minimumTravel {
+                    edgeContacts.removeAll()
+                    interior = nil
+                }
+            } else {
+                let threshold = trackpad ? SwipeGestureInterpreter.headingThreshold : ThumbStickTracker.minimumTravel
+                let short = distance < threshold
+                if short {
+                    guard !trackpad, steeringFinger == nil,
+                          distance >= ThumbStickTracker.minimumPhysicalTravel,
+                          Self.reachesEdge(from: origin, to: point, in: bounds) else { return nil }
+                }
+                let pendingDash = interior?.pressed == false && button != nil
+                startStroke(axis, finger: finger, origin: origin, area: area, bounds: bounds,
+                            current: current, provisional: short)
+                let aim = updateAxis(axis, finger: finger, phase: .moved, point: point,
+                                     area: area, current: current, physicalBounds: bounds)
+                return pendingDash ? dash(button, after: aim) : aim
             }
-            let distance = hypot(point.x - origin.x, point.y - origin.y)
-            let margin = ThumbStickTracker.physicalMargin
-            func atEdge(_ p: CGPoint) -> Bool {
-                min(p.x - bounds.minX, bounds.maxX - p.x, p.y - bounds.minY, bounds.maxY - p.y) <= margin
-            }
-            let reachedEdge = !trackpad && atEdge(point) && !atEdge(origin)
-            if distance >= ThumbStickTracker.minimumTravel {
-                edgeContacts.removeAll()
-            } else if steeringFinger == nil {
-                guard reachedEdge else { return nil }
-                // Discard other pending grips just as we do for a longer drag.
-                edgeContacts = [finger: origin]
-            }
-            if steeringFinger == nil { landing = origin }
-        }
-
-        if let landing {
-            _ = updateAxis(axis, finger: finger, phase: .began, point: landing,
-                           area: area, current: current, physicalBounds: bounds)
         }
         return updateAxis(axis, finger: finger, phase: phase, point: point,
                           area: area, current: current, physicalBounds: bounds)
+    }
+
+    private static func reachesEdge(from start: CGPoint, to end: CGPoint, in bounds: CGRect) -> Bool {
+        let margin = ThumbStickTracker.physicalMargin
+        func atEdge(_ p: CGPoint) -> Bool {
+            min(p.x - bounds.minX, bounds.maxX - p.x, p.y - bounds.minY, bounds.maxY - p.y) <= margin
+        }
+        return !atEdge(start) && atEdge(end)
+    }
+
+    private mutating func startStroke(
+        _ axis: AxisSurfaceComponent, finger: Int, origin: CGPoint, area: CGRect, bounds: CGRect,
+        current: (x: Float, y: Float), provisional: Bool = false
+    ) {
+        if !provisional { edgeContacts.removeAll() }
+        interior = nil
+        steeringFinger = nil
+        stick.end()
+        _ = updateAxis(axis, finger: finger, phase: .began, point: origin,
+                       area: area, current: current, physicalBounds: bounds)
+    }
+
+    private mutating func dash(_ button: ActionButtonComponent?, after aim: Output? = nil) -> Output? {
+        guard case .press(let id) = press(button) else { return aim }
+        dashedDuringStroke = true
+        if case .axes(let x, let y) = aim { return .steerAndPress(x, y, id) }
+        return .press(id)
     }
 
     private mutating func updateAxis(
