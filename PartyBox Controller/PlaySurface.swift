@@ -152,7 +152,7 @@ struct PlaySurfaceInterpreter {
             }
             // A short outward drag can reach full speed without proving this
             // is the player's thumb. Let an interior touch take precedence.
-            if let owner = steeringFinger, edgeContacts[owner] != nil {
+            if let owner = steeringFinger, edgeContacts[owner] != nil, button == nil || possibleDash != nil {
                 steeringFinger = nil
                 stick.end()
             }
@@ -167,7 +167,7 @@ struct PlaySurfaceInterpreter {
             }
             if !edgeContacts.isEmpty, button != nil {
                 possibleDash = (finger, point)
-                return trackpad ? nil : .axes(0, 0)
+                return trackpad || steeringFinger != nil ? nil : .axes(0, 0)
             }
             edgeContacts.removeAll()
         } else if let tap = possibleDash, tap.finger == finger {
@@ -178,7 +178,12 @@ struct PlaySurfaceInterpreter {
                 dashedDuringStroke = true
                 return press(button)
             }
-            guard phase == .moved, steeringFinger == nil else { return nil }
+            guard phase == .moved else { return nil }
+            if let owner = steeringFinger {
+                guard edgeContacts[owner] != nil else { return nil }
+                steeringFinger = nil
+                stick.end()
+            }
             landing = tap.origin
             edgeContacts.removeAll()
         } else if let origin = edgeContacts[finger] {

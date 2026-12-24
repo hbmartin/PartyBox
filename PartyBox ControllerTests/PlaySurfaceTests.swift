@@ -175,7 +175,7 @@ struct PlaySurfaceTests {
         var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
         _ = send(&input, 1, .began, 2)
         _ = send(&input, 1, .moved, 0)
-        #expect(send(&input, 2, .began) == .axes(0, 0))
+        #expect(send(&input, 2, .began) == nil)
         #expect(send(&input, 2, .moved, 160) == .axes(1, 0))
         #expect(send(&input, 1, .ended, 0) == nil)
     }
@@ -184,7 +184,9 @@ struct PlaySurfaceTests {
         var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
         _ = send(&input, 1, .began, 5)
         #expect(send(&input, 1, .moved, 0) == .axes(-1, 0))
-        _ = send(&input, 1, .ended, 0)
+        #expect(send(&input, 3, .began) == nil)
+        #expect(send(&input, 3, .ended) == .press("dash"))
+        #expect(send(&input, 1, .ended, 0) == .axes(0, 0))
         _ = send(&input, 2, .began, 396)
         #expect(send(&input, 2, .moved, 399.5) == .axes(1, 0))
     }
