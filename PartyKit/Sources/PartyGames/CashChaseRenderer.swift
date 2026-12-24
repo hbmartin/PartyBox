@@ -8,8 +8,8 @@ struct ChaseCamera {
     private(set) var zoom = 1.0
     private var previousSize = CGSize.zero
 
-    /// A single guide toward the nearest bill when the camera has cropped out every pickup.
-    func cashGuide(bills: [ArcadeVector], size: CGSize) -> ArcadeVector? {
+    /// A single guide toward the nearest bill when the camera or score bar hides every pickup.
+    func cashGuide(bills: [ArcadeVector], size: CGSize, players: Int) -> ArcadeVector? {
         let scale = min(size.width / 1920, size.height / 1080)
         guard scale > 0 else { return nil }
         let center = ArcadeVector(x: size.width / 2, y: size.height / 2 - 40 * scale)
@@ -17,9 +17,11 @@ struct ChaseCamera {
         let halfHeight = size.height / 2 - 165 * scale
         let offsets = bills.map { origin + ChaseCity.screen($0) * zoom - center }
         let inset = 22 * zoom
+        let covered = ArcadeScoreBar(size: size, players: players).bounds.insetBy(dx: -inset, dy: -inset)
         guard !offsets.contains(where: {
             let p = $0 + center
-            return p.x >= inset && p.x <= size.width - inset && p.y >= inset && p.y <= size.height - inset
+            return !covered.contains(CGPoint(x: p.x, y: p.y))
+                && p.x >= inset && p.x <= size.width - inset && p.y >= inset && p.y <= size.height - inset
         }),
               let closest = offsets.min(by: { $0.lengthSquared < $1.lengthSquared }) else { return nil }
         let ratio = max(abs(closest.x) / halfWidth, abs(closest.y) / halfHeight)
@@ -132,7 +134,7 @@ final class CashChaseRenderer: ArcadeRenderer {
         viewport.xScale = framing.zoom
         viewport.yScale = framing.zoom * ChaseCity.tilt
         viewport.position = scene.point(framing.origin)
-        if let offset = framing.cashGuide(bills: simulation.bills, size: scene.size) {
+        if let offset = framing.cashGuide(bills: simulation.bills, size: scene.size, players: scene.players.count) {
             let scale = min(scene.size.width / 1920, scene.size.height / 1080)
             guide.isHidden = false
             guide.setScale(scale)

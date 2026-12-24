@@ -620,6 +620,10 @@ private struct AxisSurface: View {
     @State private var lastLocation: CGPoint?
     @State private var heading = SwipeGestureInterpreter.HeadingTracker()
     @State private var stick = ThumbStickTracker()
+#if DEBUG
+    // XCUITest's drag returns only after release, when the axes are already neutral.
+    @State private var observedSteering = false
+#endif
 
     private var behavior: AxisTouchBehavior {
         .init(swipe: component.swipe, swipeControlsEnabled: coordinator.swipeControlsEnabled)
@@ -688,6 +692,9 @@ private struct AxisSurface: View {
             }
             .frame(height: component.binding == .twoDimensional ? 250 : 170)
             Text(instruction).font(.caption.monospaced().weight(.black)).foregroundStyle(.white.opacity(0.48))
+#if DEBUG
+                .accessibilityIdentifier(observedSteering ? "controller.steering.observed" : "")
+#endif
         }
     }
 
@@ -733,6 +740,11 @@ private struct AxisSurface: View {
         case .thumbStick:
             let aim = stick.update(to: location, screen: screen)
             coordinator.setTouchAxes(axisX: aim.x, axisY: twoDimensional ? aim.y : 0)
+#if DEBUG
+            if coordinator.configuration.isUITesting, coordinator.client.inputAxisX != 0 || coordinator.client.inputAxisY != 0 {
+                observedSteering = true
+            }
+#endif
         case .relative:
             defer { lastLocation = location }
             guard let previous = lastLocation else { return }
@@ -1220,7 +1232,7 @@ private struct ControlStatusView: View {
         VStack(spacing: 5) {
             Label(status.isCaptain ? "YOU ARE CAPTAIN" : "CAPTAIN CONTROLS NAVIGATION", systemImage: "crown.fill")
             if status.requiredReadyCount > 1 {
-                Text(status.readySummary)
+                if status.showsReadySummary { Text(status.readySummary) }
                 if !status.isCaptain {
                     Text(memberPrompt)
                 }

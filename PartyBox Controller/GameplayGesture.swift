@@ -30,7 +30,7 @@ struct GameplayTouchSurface: UIViewRepresentable {
 
         private var windowArea: CGRect? {
             guard let window else { return nil }
-            return convert(window.bounds, from: nil)
+            return convert(window.safeAreaLayoutGuide.layoutFrame, from: window)
         }
 
         @objc func receive(_ recognizer: UIGestureRecognizer) {

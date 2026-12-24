@@ -948,6 +948,15 @@ final class ControllerCoordinator {
                 control: captainControl,
                 botDifficultyChange: "BOT DIFFICULTY INCREASED TO HARD"
             ))
+        case "saving-results-member":
+            client.configureFixture(state: .connected("Living Room PartyBox"), player: member)
+            presentation.layout = .gameOver(.init(
+                title: "P1 ADA WINS", subtitle: "Saving results…",
+                control: PartyControlStatus(
+                    captainID: currentPlayer.id, isCaptain: false, isReady: false,
+                    readyCount: 1, requiredReadyCount: 2, showsReadySummary: false
+                )
+            ))
         case "game-over-member":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: member)
             presentation.layout = .gameOver(.init(

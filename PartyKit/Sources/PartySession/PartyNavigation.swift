@@ -129,7 +129,10 @@ public struct PartyNavigation: Sendable {
 
     public init() {}
 
-    public var phase: HostPhase = .lobby
+    private(set) var readinessRevision: UInt64 = 0
+    public var phase: HostPhase = .lobby {
+        didSet { if phase != oldValue { readinessRevision &+= 1 } }
+    }
     public var menuSelection = 0
     public var roster = SessionRoster()
     public var captainID: PlayerID? { roster.captainID }
@@ -161,7 +164,8 @@ public struct PartyNavigation: Sendable {
     }
 
     public mutating func clearReadiness() {
-        guard !readyPlayerIDs.isEmpty else { return }
+        // Invalidate commands still in flight even if nobody has voted yet.
+        readinessRevision &+= 1
         readyPlayerIDs.removeAll()
     }
 
@@ -210,7 +214,7 @@ public struct PartyNavigation: Sendable {
     private mutating func transition(to newPhase: HostPhase) -> [Intent] {
         guard phase != newPhase else { return [] }
         phase = newPhase
-        clearReadiness()
+        readyPlayerIDs.removeAll()
         var intents: [Intent] = []
         if newPhase == .gameMenu { intents.append(.clearBotDifficulty) }
         intents += [.requestLayout, .reconcileBots]
@@ -304,7 +308,25 @@ public struct PartyNavigation: Sendable {
         return []
     }
 
-    private mutating func toggleReadiness(for playerID: PlayerID, context: Context) -> [Intent] {
+    public mutating func setReady(
+        _ ready: Bool, for playerID: PlayerID, vote: PartyControlStatus.ReadyContext?, context: Context
+    ) -> [Intent] {
+        guard readyPlayerIDs.contains(playerID) != ready else { return [] }
+        switch phase {
+        case .gameMenu where menuSelection < context.menuLayout.gameCount, .gameOver, .cupStandings: break
+        case .cupSetup where context.selectedCupGameCount == 3: break
+        default: return []
+        }
+        if let vote {
+            guard vote.revision == readinessRevision, vote.rosterRevision == roster.revision else { return [] }
+        }
+        // Moving the highlight preserves the lineup but cannot promote an informational tap.
+        return toggleReadiness(for: playerID, context: context, mayStart: vote == nil || vote?.mode == .cup)
+    }
+
+    private mutating func toggleReadiness(
+        for playerID: PlayerID, context: Context, mayStart: Bool = true
+    ) -> [Intent] {
         guard context.canStart, playerID != captainID,
               roster.players.contains(where: { $0.id == playerID && $0.isConnected && $0.kind == .human })
         else { return [] }
@@ -312,7 +334,7 @@ public struct PartyNavigation: Sendable {
         guard readyPlayerIDs.remove(playerID) == nil else { return [.requestLayout] }
         readyPlayerIDs.insert(playerID)
         var intents: [Intent] = [.requestLayout]
-        if readyCount >= requiredReadyCount,
+        if mayStart, readyCount >= requiredReadyCount,
            majorityStarts(menuLayout: context.menuLayout, cupSetupSelection: context.cupSetupSelection) {
             switch phase {
             case .cupSetup where context.selectedCupGameCount == 3: intents.append(.startCup)

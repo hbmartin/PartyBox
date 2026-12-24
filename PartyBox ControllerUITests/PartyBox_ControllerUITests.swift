@@ -56,6 +56,10 @@ final class PartyBox_ControllerUITests: XCTestCase {
     @MainActor func testHotFuseLayout() { assertLayout("hot-fuse", identifier: "controller.layout.hot-fuse") }
     @MainActor func testCashChaseLayout() { assertLayout("cash-chase", identifier: "controller.layout.cash-chase") }
     @MainActor func testSpectatorLayout() { assertLayout("spectator", identifier: "controller.layout.spectator") }
+    @MainActor func testSavingResultsHidesReadiness() {
+        assertLayout("saving-results-member", identifier: "controller.layout.gameOver")
+    }
+
     @MainActor func testGameOverLayout() { assertLayout("game-over", identifier: "controller.layout.gameOver") }
     @MainActor func testHistoryLayout() { assertLayout("history", identifier: "controller.layout.history") }
     @MainActor func testConnectingLayout() { assertLayout("connecting", identifier: "controller.state.connecting") }
@@ -115,6 +119,10 @@ final class PartyBox_ControllerUITests: XCTestCase {
             XCTAssertTrue(element("fuse.steer", in: app).exists)
         case "cash-chase":
             XCTAssertTrue(element("chase.steer", in: app).exists)
+        case "saving-results-member":
+            XCTAssertTrue(app.staticTexts["WAITING FOR CAPTAIN"].exists)
+            XCTAssertFalse(app.staticTexts["READY 1/2"].exists)
+            XCTAssertFalse(element("controller.gameOver.next", in: app).exists)
         case "game-over":
             XCTAssertTrue(element("controller.gameOver.next", in: app).exists)
             XCTAssertTrue(element("controller.gameOver.menu", in: app).exists)
@@ -169,7 +177,7 @@ final class PartyBox_ControllerUITests: XCTestCase {
     }
 
     @MainActor
-    func testThumbStickReturnsToNeutralWhilePositionPadsStayPut() {
+    func testThumbStickReturnsToNeutralWhilePositionPadsStayPut() throws {
         for (scenario, identifier, recenters) in [("paint-rush", "paint.steer", true), ("last-light", "light.steer", false)] {
             let app = launch(scenario: scenario)
             defer { app.terminate() }
@@ -177,11 +185,14 @@ final class PartyBox_ControllerUITests: XCTestCase {
             XCTAssertTrue(pad.waitForExistence(timeout: 5))
             let center = pad.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             center.press(forDuration: 0.05, thenDragTo: center.withOffset(CGVector(dx: 80, dy: 0)))
-            let value = pad.value as? String
+            let value = try XCTUnwrap(pad.value as? String)
             if recenters {
+                XCTAssertTrue(element("controller.steering.observed", in: app).waitForExistence(timeout: 2))
                 XCTAssertEqual(value, "0.000, 0.000")
             } else {
-                XCTAssertNotEqual(value, "0.000, 0.000")
+                let axes = value.components(separatedBy: ", ").compactMap { Float($0) }
+                XCTAssertEqual(axes.count, 2)
+                XCTAssertTrue(axes.contains { abs($0) > 0.01 })
             }
         }
     }

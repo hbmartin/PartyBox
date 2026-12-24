@@ -346,6 +346,57 @@ extension NetworkIntegrationTests {
       }
     }
 
+    @Test(arguments: [false, true])
+    func olderAcknowledgmentWaitsForTheCurrentProbe(failProbe: Bool) async throws {
+      let clock = ManualTestClock()
+      let datagrams = StalledDatagrams()
+      let fallback = WriteProbe()
+      let interval = Duration.milliseconds(16)
+      try await withAsyncCleanup {
+        try await withWelcomedTransport(
+          displayName: "Probe", clock: clock, inputSendInterval: interval,
+          datagramSender: { connection, data in
+            try await datagrams.send(connection, data)
+            if failProbe, InputFrame(data: data)?.sequence == 3 { throw CancellationError() }
+          },
+          controlSender: { connection, message in
+            if case .input = message { await fallback.markStarted() }
+            try await connection.send(message)
+          }
+        ) { transport, connectionID in
+          let start = clock.now
+          func tick(_ milliseconds: Int) async throws {
+            try await clock.waitForSleep(until: clock.now.advanced(by: interval))
+            clock.advance(to: start.advanced(by: .milliseconds(milliseconds)))
+            try await clock.waitForSleep(until: clock.now.advanced(by: interval))
+          }
+          for (sequence, time) in [(UInt32(0), 16), (1, 1016)] {
+            try await tick(time)
+            try await waitUntilAsync { await datagrams.isHolding(sequence) }
+            await datagrams.release(sequence)
+            try await waitUntilAsync { await transport.outstandingUDPWrites == 0 }
+          }
+          try await tick(1216)
+          try await waitUntilAsync { await datagrams.isHolding(3) }
+          await transport.acknowledgeUDP(sequence: 1, connectionID: connectionID)
+          await transport.setInput(
+            axisX: 1, axisY: 0, buttons: [], orientation: .identity, flags: [], connectionID: connectionID
+          )
+          let count = await fallback.count
+          for step in 1...10 { try await tick(1216 + 90 * step) }
+          #expect(await fallback.count == count + 10)
+          await datagrams.release(3)
+          try await waitUntilAsync { await transport.outstandingUDPWrites == 0 }
+          if failProbe {
+            await transport.acknowledgeUDP(sequence: 1, connectionID: connectionID)
+          }
+          #expect(await transport.usesTCPFallbackForTesting(connectionID: connectionID) == failProbe)
+        }
+      } cleanup: {
+        await datagrams.releaseAll()
+      }
+    }
+
     @Test func acknowledgmentBeforeTheSendReturnsStillCounts() async throws {
       let clock = ManualTestClock()
       let datagrams = StalledDatagrams()

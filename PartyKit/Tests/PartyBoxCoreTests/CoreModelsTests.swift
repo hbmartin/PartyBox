@@ -155,6 +155,12 @@ struct CoreModelsTests {
         let control = try PartyBoxWireCodec.decode(PartyControlStatus.self, from: legacyControl)
         #expect(!control.canToggleReady)
         #expect(!control.captainStarts)
+        #expect(control.showsReadySummary)
+        let unscoped = PartyControlStatus(
+            captainID: PlayerID(0), isCaptain: false, isReady: false, readyCount: 1,
+            requiredReadyCount: 2, canToggleReady: true, readyMode: .freePlay
+        )
+        #expect(unscoped.selectCommand == .setReady(true))
         let legacyGuest = PartyControlStatus(captainID: PlayerID(0), isCaptain: false, isReady: false,
                                              readyCount: 1, requiredReadyCount: 2, canToggleReady: true)
         #expect(legacyGuest.selectCommand == .menu(.select))
