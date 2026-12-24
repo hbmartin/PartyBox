@@ -97,9 +97,9 @@ struct PlayControllerView: View {
             // reachable through accessibility activation and keyboard shortcuts.
             if modeUsesSurface {
                 GeometryReader { proxy in
-                    PlayTouchSurface { finger, phase, point, bounds, safeArea in
+                    PlayTouchSurface { finger, phase, point, bounds, safeArea, timestamp in
                         handle(finger, phase, point: point, bounds: bounds, safeArea: safeArea,
-                               pad: padFrame(in: proxy.size))
+                               pad: padFrame(in: proxy.size), timestamp: timestamp)
                     }
                 }
                 .ignoresSafeArea()
@@ -269,7 +269,8 @@ struct PlayControllerView: View {
     }
 
     private func handle(
-        _ finger: Int, _ phase: GameplayTouchSurface.Phase, point: CGPoint, bounds: CGRect, safeArea: CGRect, pad: CGRect
+        _ finger: Int, _ phase: GameplayTouchSurface.Phase, point: CGPoint, bounds: CGRect, safeArea: CGRect,
+        pad: CGRect, timestamp: TimeInterval
     ) {
         guard !showingSettings else { return }
         if interpreter == nil {
@@ -277,7 +278,8 @@ struct PlayControllerView: View {
                 mode: mode, trackpad: coordinator.swipeControlsEnabled, motion: coordinator.usesMotionSteering
             )
         }
-        let output = interpreter?.handle(finger, phase, at: point, bounds: bounds, safeArea: safeArea, pad: pad, current: (x, y))
+        let output = interpreter?.handle(finger, phase, at: point, bounds: bounds, safeArea: safeArea,
+                                         pad: pad, current: (x, y), timestamp: timestamp)
         coordinator.controlEdges(interpreter?.edges ?? [])
         deliver(output)
     }
