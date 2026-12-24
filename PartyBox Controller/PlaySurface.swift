@@ -151,14 +151,21 @@ struct PlaySurfaceInterpreter {
             if let owner = steeringFinger, edgeContacts[owner] == nil {
                 return dash(button)
             }
-            if let thumb = interior {
+            let atBezel = !bounds.insetBy(dx: 10, dy: 10).contains(point)
+            if let thumb = interior, !atBezel {
                 let replacingTilt = steeringFinger != nil
                 startStroke(axis, finger: thumb.finger, origin: thumb.origin, area: area, bounds: bounds, current: current)
                 return dash(button, after: replacingTilt ? .axes(0, 0) : nil)
             }
-            if !bounds.insetBy(dx: 10, dy: 10).contains(point) {
+            if atBezel {
                 if edgeContacts.isEmpty { dashedDuringStroke = false }
                 edgeContacts[finger] = point
+                // A bezel tap can press DASH without assigning either finger
+                // the stick. Leave both landings available for the first drag.
+                if !trackpad, interior != nil, button != nil {
+                    interior?.pressed = true
+                    return dash(button)
+                }
                 return steeringFinger == nil ? nil : dash(button)
             }
             if !edgeContacts.isEmpty, button == nil, steeringFinger == nil {
@@ -224,8 +231,14 @@ struct PlaySurfaceInterpreter {
         _ axis: AxisSurfaceComponent, finger: Int, origin: CGPoint, area: CGRect, bounds: CGRect,
         current: (x: Float, y: Float), provisional: Bool = false
     ) {
-        if !provisional { edgeContacts.removeAll() }
-        interior = nil
+        if provisional {
+            // The pending press is delivered with the first tilt, but a later
+            // drag still needs the thumb's original landing for takeover.
+            interior?.pressed = true
+        } else {
+            edgeContacts.removeAll()
+            interior = nil
+        }
         steeringFinger = nil
         stick.end()
         _ = updateAxis(axis, finger: finger, phase: .began, point: origin,

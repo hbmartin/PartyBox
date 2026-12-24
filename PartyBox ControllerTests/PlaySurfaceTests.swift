@@ -134,6 +134,17 @@ struct PlaySurfaceTests {
         #expect(send(&input, 2, .ended, 200, 320) == nil)
     }
 
+    @Test func regrippingDuringSwipeStopDoesNotDash() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: true, motion: false)
+        _ = send(&input, 1, .began)
+        _ = send(&input, 1, .moved, 160)
+        _ = send(&input, 1, .ended)
+        _ = send(&input, 2, .began, 4)
+        _ = send(&input, 3, .began)
+        #expect(send(&input, 4, .began, 396) == nil)
+        #expect(send(&input, 3, .ended) == .axes(0, 0))
+    }
+
     @Test func restingGripAllowsSwipeStopAndStandaloneBezelTap() {
         var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: true, motion: false)
         _ = send(&input, 1, .began)
@@ -171,12 +182,13 @@ struct PlaySurfaceTests {
         #expect(send(&input, 4, .began) == .press("dash"))
     }
 
-    @Test func gripAndStationaryThumbStillAllowDash() {
+    @Test(arguments: [CGFloat(200), CGFloat(396)])
+    func gripAndStationaryThumbStillAllowDash(tapX: CGFloat) {
         var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
         _ = send(&input, 1, .began, 4)
         _ = send(&input, 2, .began)
-        #expect(send(&input, 3, .began, 200) == .press("dash"))
-        #expect(send(&input, 3, .ended, 200) == nil)
+        #expect(send(&input, 3, .began, tapX) == .press("dash"))
+        #expect(send(&input, 3, .ended, tapX) == nil)
         #expect(send(&input, 2, .moved, 160) == .axes(1, 0))
     }
 
@@ -200,6 +212,39 @@ struct PlaySurfaceTests {
         #expect(send(&input, 3, .moved, 400) == nil)
         #expect(send(&input, 3, .ended, 400) == nil)
         #expect(send(&input, 1, .moved, 0) == .axes(-1, 0))
+    }
+
+    @Test func oppositeBezelContactDoesNotPromoteAStationaryThumb() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 5)
+        _ = send(&input, 2, .began)
+        #expect(send(&input, 1, .moved, 0) == .steerAndPress(-1, 0, "dash"))
+        #expect(send(&input, 3, .began, 396) == .press("dash"))
+        #expect(send(&input, 1, .moved, 0) == .axes(-1, 0))
+        #expect(send(&input, 2, .moved, 160) == .axes(1, 0))
+    }
+
+    @Test func freshBezelDragCanSteerAfterShortPushEnds() {
+        for button in [nil, dash] {
+            var input = PlaySurfaceInterpreter(mode: .stick(stick, button), trackpad: false, motion: false)
+            _ = send(&input, 1, .began, 5)
+            _ = send(&input, 1, .moved, 0)
+            _ = send(&input, 2, .began)
+            _ = send(&input, 1, .ended, 0)
+            #expect(send(&input, 3, .began, 396) == (button == nil ? nil : .press("dash")))
+            #expect(send(&input, 3, .moved, 336) == .axes(-1, 0))
+            #expect(send(&input, 2, .ended) == nil)
+        }
+    }
+
+    @Test func earlierInteriorThumbCanTakeOverAfterShortPush() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 5)
+        _ = send(&input, 2, .began)
+        #expect(send(&input, 1, .moved, 0) == .steerAndPress(-1, 0, "dash"))
+        #expect(send(&input, 2, .moved, 160) == .axes(1, 0))
+        #expect(send(&input, 1, .ended, 0) == nil)
+        #expect(send(&input, 2, .ended, 160) == .axes(0, 0))
     }
 
     @Test func deliberateBezelDragCanReplaceShortPush() {
