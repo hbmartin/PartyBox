@@ -116,7 +116,7 @@ private extension UIView {
 }
 
 struct PlayTouchSurface: UIViewRepresentable {
-    let handle: (Int, GameplayTouchSurface.Phase, CGPoint, CGRect, CGRect) -> Void
+    let handle: (Int, GameplayTouchSurface.Phase, CGPoint, CGRect, CGRect, TimeInterval) -> Void
 
     func makeUIView(context: Context) -> TouchView {
         let view = TouchView()
@@ -131,11 +131,26 @@ struct PlayTouchSurface: UIViewRepresentable {
     }
 
     final class TouchView: UIView {
-        var handle: ((Int, GameplayTouchSurface.Phase, CGPoint, CGRect, CGRect) -> Void)?
+        var handle: ((Int, GameplayTouchSurface.Phase, CGPoint, CGRect, CGRect, TimeInterval) -> Void)?
+
+        private var landingOrder: [Int] = []
 
         private func report(_ touches: Set<UITouch>, phase: GameplayTouchSurface.Phase) {
-            for touch in touches.sorted(by: { $0.timestamp < $1.timestamp }) {
-                handle?(Int(bitPattern: ObjectIdentifier(touch)), phase, touch.location(in: self), bounds, windowArea ?? bounds)
+            let ordered = touches.sorted { first, second in
+                if phase == .ended {
+                    // Resolve the later tap before its supporting thumb when
+                    // UIKit reports both lifts in the same unordered set.
+                    let a = landingOrder.firstIndex(of: Int(bitPattern: ObjectIdentifier(first))) ?? -1
+                    let b = landingOrder.firstIndex(of: Int(bitPattern: ObjectIdentifier(second))) ?? -1
+                    return a > b
+                }
+                return first.timestamp < second.timestamp
+            }
+            for touch in ordered {
+                let id = Int(bitPattern: ObjectIdentifier(touch))
+                if phase == .began { landingOrder.append(id) }
+                if phase == .ended || phase == .cancelled { landingOrder.removeAll { $0 == id } }
+                handle?(id, phase, touch.location(in: self), bounds, windowArea ?? bounds, touch.timestamp)
             }
         }
 

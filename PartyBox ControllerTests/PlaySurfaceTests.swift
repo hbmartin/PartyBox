@@ -51,11 +51,11 @@ struct PlaySurfaceTests {
 
     private func send(
         _ input: inout PlaySurfaceInterpreter, _ id: Int, _ phase: GameplayTouchSurface.Phase,
-        _ x: CGFloat = 100, _ y: CGFloat = 120
+        _ x: CGFloat = 100, _ y: CGFloat = 120, at timestamp: Double = 0
     ) -> PlaySurfaceInterpreter.Output? {
         input.handle(id, phase, at: CGPoint(x: x, y: y),
                      bounds: CGRect(x: 0, y: 0, width: 400, height: 800),
-                     pad: CGRect(x: 30, y: 200, width: 340, height: 400), current: (0, 0))
+                     pad: CGRect(x: 30, y: 200, width: 340, height: 400), current: (0, 0), timestamp: timestamp)
     }
 
     @Test func steeringFingerOwnsTheStickUntilReleaseOrCancellation() {
@@ -310,7 +310,8 @@ struct PlaySurfaceTests {
         #expect(send(&input, 1, .ended, 200, 349) == .turn("pad", "down"))
     }
 
-    @Test func bezelGripOutlivingSteeringCannotDashOnRelease() {
+    @Test(arguments: [0.1, 0.5])
+    func bezelTapOrGripOutlivingSteering(duration: Double) {
         for swipe in [true, false] {
             var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: swipe, motion: false)
             _ = send(&input, 1, .began, 4)
@@ -318,7 +319,7 @@ struct PlaySurfaceTests {
             _ = send(&input, 3, .began, 396)
             _ = send(&input, 2, .moved, 160)
             _ = send(&input, 2, .ended, 160)
-            #expect(send(&input, 3, .ended, 396) == nil)
+            #expect(send(&input, 3, .ended, 396, at: duration) == (duration < 0.25 ? .press("dash") : nil))
         }
     }
 
@@ -332,6 +333,88 @@ struct PlaySurfaceTests {
             #expect(send(&input, 3, .ended, 396) == .press("dash"))
             #expect(send(&input, 2, .moved, 220) == .axes(1, 0))
         }
+    }
+
+    @Test func heldRegripCannotDashDuringDrag() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 4)
+        _ = send(&input, 2, .began)
+        _ = send(&input, 3, .began, 396)
+        _ = send(&input, 2, .moved, 160)
+        #expect(send(&input, 3, .ended, 396, at: 0.5) == nil)
+        #expect(send(&input, 2, .moved, 130) == .axes(0.5, 0))
+    }
+
+    @Test func otherBezelResumesAfterPushAndThumbLift() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 8)
+        _ = send(&input, 2, .began)
+        _ = send(&input, 3, .began, 396)
+        #expect(send(&input, 1, .moved, 0) == .axes(-1, 0))
+        #expect(send(&input, 1, .ended, 0) == .axes(0, 0))
+        #expect(send(&input, 2, .ended, at: 0.5) == nil)
+        #expect(send(&input, 3, .moved, 400, at: 0.6) == .axes(1, 0))
+    }
+
+    @Test func shortPushAllowsPendingTapToDashOnce() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 8)
+        _ = send(&input, 2, .began)
+        #expect(send(&input, 1, .moved, 0) == .axes(-1, 0))
+        #expect(send(&input, 2, .ended, at: 0.1) == .press("dash"))
+        #expect(send(&input, 1, .ended, 0) == .axes(0, 0))
+    }
+
+    @Test func pendingDashSurvivesShortPushBecomingFullStroke() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 8)
+        _ = send(&input, 2, .began)
+        _ = send(&input, 1, .moved, 0)
+        #expect(send(&input, 1, .moved, 68) == .steerAndPress(1, 0, "dash"))
+        #expect(send(&input, 2, .ended) == nil)
+    }
+
+    @Test func buttonlessThumbRespondsImmediatelyAndIgnoresSlidingGrip() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, nil), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 5)
+        _ = send(&input, 3, .began, 396)
+        _ = send(&input, 1, .moved, 0)
+        #expect(send(&input, 2, .began) == .axes(0, 0))
+        #expect(send(&input, 3, .moved, 380) == nil)
+        #expect(send(&input, 2, .moved, 103) == .axes(0.05, 0))
+    }
+
+    @Test func olderBezelThumbCanSwipeBesidePendingTap() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: true, motion: false)
+        _ = send(&input, 1, .began, 5)
+        _ = send(&input, 2, .began)
+        #expect(send(&input, 1, .moved, 17) == .steerAndPress(1, 0, "dash"))
+    }
+
+    @Test func newerBezelDragCommitsPendingDash() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 4)
+        _ = send(&input, 2, .began)
+        _ = send(&input, 3, .began, 396)
+        #expect(send(&input, 3, .moved, 336) == .steerAndPress(-1, 0, "dash"))
+        #expect(send(&input, 2, .ended) == nil)
+    }
+
+    @Test func chevronRollAcrossBoundaryKeepsPrintedDirection() {
+        var input = PlaySurfaceInterpreter(mode: .swipe(pad), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 200, 340)
+        #expect(send(&input, 1, .moved, 200, 348, at: 0.05) == nil)
+        #expect(send(&input, 1, .ended, 200, 349, at: 0.2) == .turn("pad", "up"))
+    }
+
+    @Test func diagonalPushUsesTotalTravelNearGlass() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, nil), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 3)
+        guard case .axes(let x, let y) = send(&input, 1, .moved, 0, 116) else {
+            Issue.record("Expected diagonal steering")
+            return
+        }
+        #expect(x < 0 && y > 0)
     }
 
     @Test func rollingBezelTapKeepsRestingThumbAvailable() {
