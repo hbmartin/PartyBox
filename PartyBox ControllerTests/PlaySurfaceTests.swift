@@ -134,6 +134,17 @@ struct PlaySurfaceTests {
         #expect(send(&input, 2, .ended, 200, 320) == nil)
     }
 
+    @Test func regrippingDuringSwipeStopDoesNotDash() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: true, motion: false)
+        _ = send(&input, 1, .began)
+        _ = send(&input, 1, .moved, 160)
+        _ = send(&input, 1, .ended)
+        _ = send(&input, 2, .began, 4)
+        _ = send(&input, 3, .began)
+        #expect(send(&input, 4, .began, 396) == nil)
+        #expect(send(&input, 3, .ended) == .axes(0, 0))
+    }
+
     @Test func restingGripAllowsSwipeStopAndStandaloneBezelTap() {
         var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: true, motion: false)
         _ = send(&input, 1, .began)

@@ -151,12 +151,13 @@ struct PlaySurfaceInterpreter {
             if let owner = steeringFinger, edgeContacts[owner] == nil {
                 return dash(button)
             }
-            if let thumb = interior {
+            let atBezel = !bounds.insetBy(dx: 10, dy: 10).contains(point)
+            if let thumb = interior, !(trackpad && atBezel) {
                 let replacingTilt = steeringFinger != nil
                 startStroke(axis, finger: thumb.finger, origin: thumb.origin, area: area, bounds: bounds, current: current)
                 return dash(button, after: replacingTilt ? .axes(0, 0) : nil)
             }
-            if !bounds.insetBy(dx: 10, dy: 10).contains(point) {
+            if atBezel {
                 if edgeContacts.isEmpty { dashedDuringStroke = false }
                 edgeContacts[finger] = point
                 return steeringFinger == nil ? nil : dash(button)
