@@ -41,6 +41,18 @@ struct CashChaseTests {
         #expect(ChaseCity.move(wall, by: .init(x: 4, y: 5), heading: 0) == wall + ArcadeVector(x: 0, y: 5))
     }
 
+    @Test func diagonalApproachClearsTheCornerUntilTheBumperTouches() {
+        let corner = ChaseCity.buildings[0] + ArcadeVector(x: 72, y: 47)
+        for angle in [Double.pi / 4, -.pi / 4] {
+            let start = corner + ArcadeVector(x: 26, y: 26)
+            let approach = ArcadeVector(x: -2, y: -2)
+            #expect(ChaseCity.move(start, by: approach, heading: angle) == start + approach)
+            let reach = angle > 0 ? ChaseFootprint.length / 2 : ChaseFootprint.width / 2
+            let contact = corner + ArcadeVector(angle: .pi / 4, length: reach)
+            #expect(ChaseCity.move(contact, by: approach, heading: angle) == contact)
+        }
+    }
+
     @Test func turningAtAWallClearsTheFrontCorner() {
         let building = ChaseCity.buildings[0]
         let position = building - ArcadeVector(x: 89, y: 0)

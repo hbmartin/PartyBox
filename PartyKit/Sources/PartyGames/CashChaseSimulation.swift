@@ -45,30 +45,56 @@ enum ChaseCity {
     /// Project the car onto the facade axes. A turn against a wall can widen
     /// the car even without translation, so first resolve any new penetration.
     static func move(_ p: ArcadeVector, by delta: ArcadeVector, heading: Double) -> ArcadeVector {
-        let c = abs(cos(heading))
-        let s = abs(sin(heading))
+        let forward = ArcadeVector(angle: heading)
+        let c = abs(forward.x)
+        let s = abs(forward.y)
         let dx = 72 + (c * ChaseFootprint.length + s * ChaseFootprint.width) / 2
         let dy = 47 + (s * ChaseFootprint.length + c * ChaseFootprint.width) / 2
+        let along = 72 * c + 47 * s + ChaseFootprint.length / 2
+        let across = 72 * s + 47 * c + ChaseFootprint.width / 2
+
+        // A facade corner can lie inside the car's bounding box but outside its body.
+        func overlaps(_ offset: ArcadeVector) -> Bool {
+            let tolerance = 1e-8
+            return abs(offset.x) < dx - tolerance && abs(offset.y) < dy - tolerance
+                && abs(offset.dot(forward)) < along - tolerance
+                && abs(offset.dot(forward.perpendicular)) < across - tolerance
+        }
+
         var next = p
         for building in buildings {
             let offset = next - building
-            guard abs(offset.x) < dx, abs(offset.y) < dy else { continue }
-            if dx - abs(offset.x) < dy - abs(offset.y) {
-                next.x = building.x + copysign(dx, offset.x)
-            } else {
-                next.y = building.y + copysign(dy, offset.y)
+            guard overlaps(offset) else { continue }
+            // Resolve a turn along the least penetrating axis, including the
+            // bumper or side when just one building corner touched the car.
+            var depth = Double.infinity
+            var correction = ArcadeVector.zero
+            func consider(_ axis: ArcadeVector, limit: Double) {
+                let distance = offset.dot(axis)
+                let overlap = limit - abs(distance)
+                if overlap < depth {
+                    depth = overlap
+                    correction = axis * copysign(overlap, distance)
+                }
             }
+            consider(.init(x: 1, y: 0), limit: dx)
+            consider(.init(x: 0, y: 1), limit: dy)
+            consider(forward, limit: along)
+            consider(forward.perpendicular, limit: across)
+            next += correction
         }
         func blocked(_ point: ArcadeVector) -> Bool {
-            buildings.contains { abs(point.x - $0.x) < dx - 1e-8 && abs(point.y - $0.y) < dy - 1e-8 }
+            buildings.contains { overlaps(point - $0) }
         }
-        var proposed = next
-        proposed.x = min(584, max(-584, next.x + delta.x))
-        if !blocked(proposed) { next.x = proposed.x }
-        proposed = next
-        proposed.y = min(374, max(-374, next.y + delta.y))
-        if !blocked(proposed) { next.y = proposed.y }
-        return next
+        let target = ArcadeVector(
+            x: min(584, max(-584, next.x + delta.x)),
+            y: min(374, max(-374, next.y + delta.y))
+        )
+        if !blocked(target) { return target }
+        let horizontal = ArcadeVector(x: target.x, y: next.y)
+        if horizontal != next, !blocked(horizontal) { return horizontal }
+        let vertical = ArcadeVector(x: next.x, y: target.y)
+        return blocked(vertical) ? next : vertical
     }
 
     /// On this rectangular grid every pair of junctions has a Manhattan
