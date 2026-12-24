@@ -434,6 +434,17 @@ struct PlaySurfaceTests {
         #expect(send(&input, 2, .ended, 100.5) == .axes(-1, 0))
     }
 
+    @Test func releasingLongHeldGripKeepsSwipeHeading() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: true, motion: false)
+        _ = send(&input, 1, .began)
+        _ = send(&input, 1, .moved, 160)
+        _ = send(&input, 1, .ended, 160)
+        _ = send(&input, 2, .began, 4)
+        _ = send(&input, 3, .began, 396, at: 0.5)
+        #expect(send(&input, 2, .ended, 4, at: 0.6) == nil)
+        #expect(send(&input, 3, .ended, 396, at: 1) == nil)
+    }
+
     @Test func freshBezelTapStopsSwipeWithRegripStillDown() {
         var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: true, motion: false)
         _ = send(&input, 1, .began, 5)

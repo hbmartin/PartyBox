@@ -244,8 +244,8 @@ struct PlaySurfaceInterpreter {
             let travel = max(contact.travel, distance)
             if phase != .moved {
                 edgeContacts[finger] = nil
-                if phase == .ended, contact.canTap, steeringFinger != finger,
-                   timestamp - contact.landed <= Self.tapDuration, travel < Self.dragThreshold {
+                let tapped = phase == .ended && timestamp - contact.landed <= Self.tapDuration
+                if tapped, contact.canTap, steeringFinger != finger, travel < Self.dragThreshold {
                     interior?.pressed = true
                     return dash(button)
                 }
@@ -254,7 +254,7 @@ struct PlaySurfaceInterpreter {
                                 area: area, bounds: bounds, current: current)
                     return nil
                 }
-                if phase == .ended, contact.canStop, interior == nil, steeringFinger == nil,
+                if tapped, contact.canStop, interior == nil, steeringFinger == nil,
                    travel < SwipeGestureInterpreter.headingThreshold {
                     return .axes(0, 0)
                 }
