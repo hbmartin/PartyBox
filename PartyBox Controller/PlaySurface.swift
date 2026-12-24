@@ -94,7 +94,7 @@ struct PlaySurfaceInterpreter {
                          area: safeArea ?? bounds, current: current)
         case .place(let axis):
             guard !motion else { return nil }
-            return steer(axis, finger: finger, phase: phase, point: point, bounds: bounds, area: pad, current: current)
+            return updateAxis(axis, finger: finger, phase: phase, point: point, area: pad, current: current)
         }
     }
 

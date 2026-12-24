@@ -104,7 +104,7 @@ struct PlaySurfaceTests {
     @Test func placeClampsToTheDrawnAreaAndPersists() {
         let axis = AxisSurfaceComponent(id: "place", binding: .twoDimensional, instruction: "")
         var input = PlaySurfaceInterpreter(mode: .place(axis), trackpad: false, motion: false)
-        #expect(send(&input, 1, .began, 10, 30) == .axes(-1, 1))
+        #expect(send(&input, 1, .began, 3, 30) == .axes(-1, 1))
         #expect(send(&input, 2, .began, 200, 400) == nil)
         #expect(send(&input, 1, .moved, 200, 400) == .axes(0, 0))
         #expect(send(&input, 1, .moved, 390, 750) == .axes(1, -1))
