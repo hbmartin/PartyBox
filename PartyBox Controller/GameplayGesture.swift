@@ -28,11 +28,6 @@ struct GameplayTouchSurface: UIViewRepresentable {
     final class TouchView: UIView {
         var handle: ((Phase, CGPoint, CGRect?) -> Void)?
 
-        private var windowArea: CGRect? {
-            guard let window else { return nil }
-            return convert(window.safeAreaLayoutGuide.layoutFrame, from: window)
-        }
-
         @objc func receive(_ recognizer: UIGestureRecognizer) {
             switch recognizer.state {
             case .began: handle?(.began, recognizer.location(in: self), windowArea)
@@ -112,8 +107,15 @@ struct GameplayPressState {
     }
 }
 
+private extension UIView {
+    var windowArea: CGRect? {
+        guard let window else { return nil }
+        return convert(window.safeAreaLayoutGuide.layoutFrame, from: window)
+    }
+}
+
 struct PlayTouchSurface: UIViewRepresentable {
-    let handle: (Int, GameplayTouchSurface.Phase, CGPoint, CGRect) -> Void
+    let handle: (Int, GameplayTouchSurface.Phase, CGPoint, CGRect, CGRect) -> Void
 
     func makeUIView(context: Context) -> TouchView {
         let view = TouchView()
@@ -128,11 +130,11 @@ struct PlayTouchSurface: UIViewRepresentable {
     }
 
     final class TouchView: UIView {
-        var handle: ((Int, GameplayTouchSurface.Phase, CGPoint, CGRect) -> Void)?
+        var handle: ((Int, GameplayTouchSurface.Phase, CGPoint, CGRect, CGRect) -> Void)?
 
         private func report(_ touches: Set<UITouch>, phase: GameplayTouchSurface.Phase) {
             for touch in touches.sorted(by: { $0.timestamp < $1.timestamp }) {
-                handle?(Int(bitPattern: ObjectIdentifier(touch)), phase, touch.location(in: self), bounds)
+                handle?(Int(bitPattern: ObjectIdentifier(touch)), phase, touch.location(in: self), bounds, windowArea ?? bounds)
             }
         }
 

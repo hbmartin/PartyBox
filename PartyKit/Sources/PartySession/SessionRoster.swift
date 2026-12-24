@@ -5,6 +5,8 @@ import PartyNet
 /// follows admissions, including when a new arrival takes a lower numbered slot.
 public struct SessionRoster: Equatable, Sendable {
     public private(set) var revision: UInt64 = 0
+    /// Last change to a voting seat, independent of display names, marks and bots.
+    private(set) var votingRevision: UInt64 = 0
     public private(set) var members: [HostMember] = []
     private var welcomeOrder: [UUID] = []
     private var captainAdmission: UUID?
@@ -51,6 +53,15 @@ public struct SessionRoster: Equatable, Sendable {
         let connected = connectedHumans
         if !connected.contains(where: { $0 == captainAdmission }) {
             captainAdmission = welcomeOrder.first { connected.contains($0) }
+        }
+        let replacedConnection = commit.changes.contains { change in
+            guard let member = change.current, connected.contains(member.admissionID) else { return false }
+            return change.previous?.connectionID != member.connectionID
+                || change.previous?.controllerID != member.controllerID
+                || change.previous?.admissionID != member.admissionID
+        }
+        if previousHumans != connected || previousCaptain != captainAdmission || replacedConnection {
+            votingRevision = revision
         }
         if previousHumans != connected || previousCaptain != captainAdmission {
             readyPlayerIDs.removeAll()

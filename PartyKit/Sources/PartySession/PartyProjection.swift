@@ -236,7 +236,7 @@ public struct PartyProjection: Sendable {
             captainStarts: canToggleReadiness && !voteCanStart,
             readyMode: readyMode,
             readyContext: canToggleReadiness ? readyMode.map {
-                .init(revision: flow.readinessRevision, rosterRevision: flow.roster.revision, mode: $0)
+                .init(revision: flow.readinessRevision, rosterRevision: flow.roster.votingRevision, mode: $0)
             } : nil,
             showsReadySummary: connectedHumanCount > 1 && canToggleReadiness
         )

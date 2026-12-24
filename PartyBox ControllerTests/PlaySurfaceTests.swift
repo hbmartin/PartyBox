@@ -111,6 +111,43 @@ struct PlaySurfaceTests {
         #expect(send(&input, 1, .ended) == nil)
     }
 
+    @Test func gripYieldsToThumbAndMovingEdgeFingerCanSteer() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
+        #expect(send(&input, 1, .began, 3) == nil)
+        #expect(send(&input, 1, .moved, 5) == nil)
+        #expect(send(&input, 2, .began) == .axes(0, 0))
+        #expect(send(&input, 2, .moved, 160) == .axes(1, 0))
+        #expect(send(&input, 1, .ended) == nil)
+        #expect(send(&input, 2, .ended) == .axes(0, 0))
+        #expect(send(&input, 3, .began, 3) == nil)
+        #expect(send(&input, 3, .moved, 63) == .axes(1, 0))
+    }
+
+    @Test func wholeScreenStickReachesFullSpeedBeforeTheHomeIndicator() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, nil), trackpad: false, motion: false)
+        let bounds = CGRect(x: 0, y: 0, width: 400, height: 800)
+        let safe = bounds.insetBy(dx: 0, dy: 30)
+        func touch(_ phase: GameplayTouchSurface.Phase, _ y: CGFloat) -> PlaySurfaceInterpreter.Output? {
+            input.handle(1, phase, at: CGPoint(x: 200, y: y), bounds: bounds, safeArea: safe,
+                         pad: bounds, current: (0, 0))
+        }
+        #expect(touch(.began, 740) == .axes(0, 0))
+        #expect(touch(.moved, 762) == .axes(0, -1))
+    }
+
+    @Test func twoFingerDashDoesNotStopAPersistentHeading() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: true, motion: false)
+        _ = send(&input, 1, .began)
+        #expect(send(&input, 1, .moved, 160) == .axes(1, 0))
+        _ = send(&input, 1, .ended)
+        _ = send(&input, 2, .began)
+        #expect(send(&input, 3, .began) == .press("dash"))
+        #expect(send(&input, 3, .ended) == nil)
+        #expect(send(&input, 2, .ended) == nil)
+        _ = send(&input, 4, .began)
+        #expect(send(&input, 4, .ended) == .axes(0, 0))
+    }
+
     @Test func trackpadHeadingPersistsUntilTap() {
         var input = PlaySurfaceInterpreter(mode: .stick(stick, nil), trackpad: true, motion: false)
         #expect(send(&input, 1, .began) == nil)

@@ -136,6 +136,31 @@ func guestVotesNeverStartFreePlay(humans: Int, phase: HostPhase) {
     #expect(start == [.startSelectedGame])
 }
 
+@Test func renamePreservesPendingGuestVotesButConnectionReplacementInvalidatesThem() {
+    var flow = navigation(.cupSetup, humans: 2)
+    let guest = PlayerID(1)
+    let vote = PartyControlStatus.ReadyContext(
+        revision: flow.readinessRevision, rosterRevision: flow.roster.votingRevision, mode: .cupSelection
+    )
+    func updateCaptain(_ name: String, reconnect: Bool = false) {
+        var members = flow.roster.members
+        let old = members[0]
+        members[0] = HostMember(
+            player: PlayerInfo(id: old.player.id, displayName: name, colorHex: old.player.colorHex,
+                               isConnected: true, kind: .human),
+            controllerID: old.controllerID, admissionID: old.admissionID,
+            connectionID: reconnect ? UUID() : old.connectionID
+        )
+        flow.roster.apply(.init(revision: flow.roster.revision + 1, previous: flow.roster.members, members: members))
+    }
+    updateCaptain("Ada")
+    #expect(flow.setReady(true, for: guest, vote: vote, context: context) == [.requestLayout])
+    updateCaptain("Grace")
+    #expect(flow.setReady(false, for: guest, vote: vote, context: context) == [.requestLayout])
+    updateCaptain("Grace", reconnect: true)
+    #expect(flow.setReady(true, for: guest, vote: vote, context: context).isEmpty)
+}
+
 @Test func delayedCupVoteRetainsItsIntentAndCanBeCancelledImmediately() {
     var flow = navigation(.cupSetup, humans: 2)
     let guest = PlayerID(1)

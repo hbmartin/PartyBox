@@ -318,7 +318,7 @@ public struct PartyNavigation: Sendable {
         default: return []
         }
         if let vote {
-            guard vote.revision == readinessRevision, vote.rosterRevision == roster.revision else { return [] }
+            guard vote.revision == readinessRevision, vote.rosterRevision == roster.votingRevision else { return [] }
         }
         // Moving the highlight preserves the lineup but cannot promote an informational tap.
         return toggleReadiness(for: playerID, context: context, mayStart: vote == nil || vote?.mode == .cup)
