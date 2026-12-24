@@ -4,6 +4,35 @@ import PartyBoxCore
 import UIKit
 
 @MainActor
+protocol ControlTicking {
+    func tick(_ edge: ControlEdge)
+}
+
+@MainActor
+final class PhoneControlTicker: ControlTicking {
+    private let soft = UIImpactFeedbackGenerator(style: .soft)
+    private let medium = UIImpactFeedbackGenerator(style: .medium)
+    private let rigid = UIImpactFeedbackGenerator(style: .rigid)
+    private let selection = UISelectionFeedbackGenerator()
+
+    func tick(_ edge: ControlEdge) {
+        if edge.isPress {
+            soft.prepare()
+            medium.prepare()
+            rigid.prepare()
+            selection.prepare()
+        }
+        switch edge {
+        case .press: soft.impactOccurred()
+        case .firmPress: medium.impactOccurred()
+        case .center: rigid.impactOccurred(intensity: 0.5)
+        case .direction: selection.selectionChanged()
+        case .fullTilt: rigid.impactOccurred(intensity: 1)
+        }
+    }
+}
+
+@MainActor
 @Observable
 final class PhoneEffects {
     struct DeviceCueDeliveryPolicy: Equatable {
@@ -47,6 +76,12 @@ final class PhoneEffects {
             self?.currentDeviceCue = nil
             self?.deviceCueTask = nil
         }
+    }
+
+    static func controlTickPolicy(
+        effectsGloballyDisabled: Bool, hapticsEnabled: Bool, controlTicksEnabled: Bool, sceneActive: Bool
+    ) -> Bool {
+        !effectsGloballyDisabled && hapticsEnabled && controlTicksEnabled && sceneActive
     }
 
     static func deviceCueDeliveryPolicy(

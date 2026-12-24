@@ -45,11 +45,10 @@ Facts worth knowing before you start:
 - **Eight games:** Four-Way Pong, Snake Pit, Last Light, Bumper Brawl, Paint Rush, Sky Hop, Hot Fuse,
   and Cash Chase.
 - **Two ways to play:** pick any game in Free Play, or let the captain choose three distinct events for a Party Cup.
-- **Phone controls:** touch by default. Controller Settings (or the in-game chip) switches arrow pads and
-  drag pads to a swipe (trackpad) style; calibrated motion is also optional.
-- **Thumb stick:** Bumper Brawl, Paint Rush, Hot Fuse, and Cash Chase steer with a stick centered wherever
-  your thumb lands on the pad. Let go to stop. In Pong and Last Light the pad sets where you are instead,
-  so it looks like a paddle track or a small arena.
+- **Phone controls:** during play you can touch anywhere. The top-right menu opens control settings,
+  match history and Disconnect. VoiceOver and Switch Control keep the labelled controls and header.
+- **Thumb stick:** in Bumper Brawl, Paint Rush, Hot Fuse and Cash Chase, drag from wherever your thumb
+  lands. Lift to stop. Pong and Last Light keep the position you picked on the track or arena.
 - **No encryption and no join code.** Anyone on the same LAN who has the app can join your party. Use a
   network you trust; don't run this on conference Wi-Fi.
 
@@ -476,13 +475,13 @@ The TV and phone controls depend on the selected game:
 - **Four-Way Pong, 5–8 players:** the first four take the edges with two lives each. Everyone else
   sees **ON DECK #n** and rotates onto the next edge that falls. The last paddle standing once the bench
   is empty wins.
-- **Snake Pit:** light cycles that speed up every 15 seconds. Turn with the direction pad (or swipe),
+- **Snake Pit:** light cycles that speed up every 15 seconds. Swipe anywhere to turn (or choose Arrows),
   cut rivals off, and protect your three lives.
 - **Last Light:** drag or tilt to dodge falling blocks, laser sweepers, and seekers; standing in the
   shrinking spotlight scores triple.
-- **Bumper Brawl:** sumo on a shrinking ice rink. Drag to push, tap **DASH** to slam; three lives.
+- **Bumper Brawl:** sumo on a shrinking ice rink. Drag to push and tap anywhere with a second finger to **DASH**. With Motion, any tap dashes.
 - **Paint Rush:** 45 seconds to paint the most floor. Steal rivals' tiles and grab BOOST and SPLAT.
-- **Sky Hop:** tap the big **FLAP** button through ever-tighter gates. One crash and you're out.
+- **Sky Hop:** tap anywhere to **FLAP** through ever-tighter gates. One crash and you're out.
 - **Hot Fuse:** pass the bomb by touching someone before the hidden fuse blows. Solo is a defuse drill.
 - **Cash Chase:** point where to drive and collect $100 bills for 60 seconds. Shake off the police before the red ring fills. Getting caught costs up to $100 and respawns you with two seconds of protection. Most cash wins.
 
@@ -495,30 +494,34 @@ For classic 1–4 player Pong, the paddle-track orientation is:
 | 3rd | left | `BOTTOM ← PADDLE → TOP` |
 | 4th | right | `BOTTOM ← PADDLE → TOP` |
 
-Drag anywhere on the track to move — you don't have to grab the paddle itself. Touch is the default.
-Where a game supports it, choose **Touch** or **Motion** on the controller. Use the gear to calibrate
-Motion or choose **Buttons & stick** or **Swipe** for Touch.
+Drag anywhere on the screen. Touches beyond the track or arena reach the nearest edge.
+Use the top-right menu to choose Touch or Motion and calibrate tilt. Under **Stick and pad style**,
+**Swipe (trackpad)** nudges Pong and Last Light. For direction games it keeps you moving after a swipe
+until you tap to stop. **Snake Pit turns** has its own Swipe or Arrows setting.
 
 ### Step 9 — Play, and watch the diagnostics
 
 While playing, check the top of each phone:
 
-- The **host name** and `P<n> <name>` on the left.
+- Your mark and `P<n> <name>` on the left.
 - A **latency badge** on the right, e.g. `12 MS`. **Green under 50 ms, orange above.** On a healthy home
   network this should sit in the single digits to low tens. Orange during play means you have a Wi-Fi
   problem, not a code problem — see [latency troubleshooting](docs/TROUBLESHOOTING.md#97-play-is-laggy-or-the-latency-badge-is-orange).
 
-Haptics confirm the round trip is working end to end:
+**Control ticks** mark your inputs immediately. Turn them off in the corner menu under **Phone Effects**
+to feel only game events. Turning off **Haptics** silences both.
 
 | Event | What the phone does |
 |---|---|
+| Touch down, turn, FLAP or DASH | Soft press or turn tick, firmer for DASH |
+| Cross center or reach full travel | Half or full-strength rim tap |
 | Your paddle hits the ball | Light tap |
 | You lose a life | Heavy thud |
 | You're eliminated | Error buzz |
 | You win | Success double-tap |
 
 Some events also wash your phone briefly with your result color. These effects can be disabled from
-the gear menu; PartyBox never uses phone torches or phone speakers.
+the controller menu. PartyBox never uses phone torches or phone speakers.
 
 Also note: **a running match can't be exited early.** There's no quit button by design. Let it finish.
 

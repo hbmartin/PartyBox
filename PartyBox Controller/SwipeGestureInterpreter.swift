@@ -82,7 +82,7 @@ enum SwipeGestureInterpreter {
     static func offersTouchStyle(_ screen: ControllerScreen) -> Bool {
         screen.components.contains { component in
             switch component {
-            case .axisSurface, .directionPad: true
+            case .axisSurface: true
             default: false
             }
         }

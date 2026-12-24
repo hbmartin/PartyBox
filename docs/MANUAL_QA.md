@@ -109,7 +109,7 @@ Stop and file a blocker if any step fails.
 | SMOKE-02 | Cold-launch PartyPad on one iPhone and allow Local Network access if asked. | The Apple TV host appears within four seconds as `READY TO JOIN`. |
 | SMOKE-03 | Enter a player name and tap the host while the keyboard is open. | PartyPad reaches `YOU'RE IN` with that name. TV slot P1 shows the same name and `CAPTAIN`. |
 | SMOKE-04 | Open the game menu from the captain phone. | The TV shows eight games, Party Cup, and History & Leaderboard. The phone changes to menu controls. |
-| SMOKE-05 | Start Snake Pit and complete one round with touch controls, then repeat with the swipe touch style. | Input is responsive, score/state agree on TV and phone, and the latency badge remains green under normal LAN conditions. |
+| SMOKE-05 | Start Snake Pit and complete one round with default swipes, then repeat with Arrows. | Input is responsive, score/state agree on TV and phone, and the latency badge remains green under normal LAN conditions. |
 | SMOKE-06 | Send the phone to the background for about five seconds, then return. | The TV briefly shows `RECONNECTING…`; the phone returns to the same player number, color, and layout. |
 | SMOKE-07 | Finish the match and choose the game menu. | Results are correct, controls still work, and the game menu returns without restarting either app. |
 | SMOKE-08 | Quit and relaunch PartyBox. | PartyPad returns to the host picker instead of silently joining the new host session. The relaunched host reappears. |
@@ -227,10 +227,10 @@ motion in PartyPad settings.
 | GAME-01 | Four-Way Pong, one player | A practice match starts; bottom paddle follows touch; rally count increments; result is `PRACTICE COMPLETE`. |
 | GAME-02 | Four-Way Pong, two to four players | Join order maps to bottom, top, left, and right. Every paddle follows its own phone. Lives start at three, decrement correctly, and elimination/winner results agree everywhere. |
 | GAME-03 | Four-Way Pong, five to eight players | Four players start on the edges with two lives; phones five to eight show `ON DECK #n` in queue order. A knocked-out edge is recolored and relabelled for the next bench player, whose phone switches to that paddle. The match ends only when the bench is empty and one paddle remains. |
-| GAME-04 | Snake Pit | Arrow taps and swipe strokes both turn reliably, including an L-shaped stroke producing two turns. Trails persist; crashes, respawn ghosting, and three lives agree on TV and phones; speed visibly increases at 15, 30, and 45 seconds. |
+| GAME-04 | Snake Pit | Default swipes and optional arrow taps both turn reliably, including an L-shaped stroke producing two turns. Trails persist; crashes, respawn ghosting, and three lives agree on TV and phones; speed visibly increases at 15, 30, and 45 seconds. |
 | GAME-05 | Last Light | Drag, swipe, or motion movement is responsive and speed-capped (no teleporting). Rain, sweepers (from 15s), and seekers (from 30s) are telegraphed before they can hit. The final winner is correct. |
-| GAME-06 | Bumper Brawl and Hot Fuse | Steer and DASH with two fingers. DASH fires on touch-down and follows the direction the phone held at that instant. Ring-outs, KO credit, bomb passing, tag-back immunity, and fuse booms are consistent on TV and phones. Solo shows drones. |
-| GAME-07 | Paint Rush, Sky Hop, and Cash Chase | Paint coverage and the percentage bar agree. FLAP feels immediate and crashes eliminate. Cash Chase awards each bill once. Check pursuit, cash loss, protected respawn, and a shared score tie at 60 seconds. Pile cars into a corner near a bill. Check that cars clear the walls and only a driver within reach after separation earns cash. Police that crash into each other roll back without spinning round. |
+| GAME-06 | Bumper Brawl and Hot Fuse | Steer anywhere and DASH with a second finger. With Motion, any touch dashes. DASH fires on touch-down and follows the direction the phone held at that instant. Ring-outs, KO credit, bomb passing, tag-back immunity, and fuse booms are consistent on TV and phones. Solo shows drones. |
+| GAME-07 | Paint Rush, Sky Hop, and Cash Chase | Paint coverage and the percentage bar agree. FLAP fires anywhere on touch-down and crashes eliminate. Cash Chase awards each bill once. Check pursuit, cash loss, protected respawn, and a shared score tie at 60 seconds. Pile cars into a corner near a bill. Check that cars clear the walls and only a driver within reach after separation earns cash. Police that crash into each other roll back without spinning round. |
 | GAME-07a | Cash Chase camera | Drive solo, then spread eight cars across opposite corners. The city fills the screen and the camera keeps drivers below the scores, including after a capture. Hide the last visible bill under the score panels and check the guide appears. Resize the Mac window and verify that pointing right still drives right. |
 | GAME-08 | Results and rematch | `NEXT MATCH` starts a clean rematch with the same roster. Scores, lives, and temporary effects do not leak from the prior round. |
 | GAME-09 | Results and menu | `GAME MENU` returns all devices to the menu. No phone remains stuck in the previous control layout. |
@@ -272,14 +272,15 @@ motion in PartyPad settings.
 ### Controller input, motion, haptics, and presentation
 
 - [ ] **CTRL-01 — Portrait layout:** Check default and maximum accessibility text on a compact phone.
-  Scroll from beside the controls. Verify that DASH and the touch-style switch are reachable and
-  that a stroke that starts inside a steering pad steers without scrolling.
+  Check the corner menu and two-finger DASH. Only the menu intercepts play touches. Open settings,
+  match history and Disconnect. Check the classic layout with VoiceOver and Switch Control.
 - [ ] **CTRL-02 — Touch edges:** Drag from the center to every edge and corner of each analog/track
   control. Values reach their intended extremes smoothly. With the default touch style, Pong and Last
   Light hold their place after release. Pong shows a paddle on a track and Last Light a small arena map;
   the paddle and marker reach the edges and match the TV with Touch, Swipe and Motion.
 - [ ] **CTRL-03 — Multi-touch and interruption:** Add an extra finger, receive a notification, or brush
-  the screen edge during play. Input must not become stuck after the interruption ends.
+  the screen edge during play. Release the steering finger first, then the second finger. Steering
+  stops immediately. Check that opening the menu, locking and returning leave no stuck input.
 - [ ] **CTRL-04 — Steering source and calibration:** Choose Motion, hold the phone in the instructed
   neutral pose, and calibrate. Neutral stays stable and full-range input is achievable without extreme
   movement. Switch back to Touch, tilt while making a heading swipe, then tap to stop. Tilt should
@@ -287,18 +288,25 @@ motion in PartyPad settings.
 - [ ] **CTRL-05 — Motion recalibration:** Rotate posture, recalibrate, and verify the new neutral takes
   effect immediately without changing player identity or connection state.
 - [ ] **CTRL-06 — Effects enabled:** Confirm light hit, heavy life-loss, elimination error, and win
-  success haptics on supported hardware. Brief result-color washes match the event.
-- [ ] **CTRL-07 — Effects disabled:** Disable effects in the gear menu. Haptics and color washes stop,
+  success haptics on supported hardware with Control ticks both on and off. Brief result-color washes match the event.
+- [ ] **CTRL-07 — Effects disabled:** Disable Haptics and screen cues in settings. Control ticks is disabled and all effects stop,
   while gameplay input and state updates continue.
 - [ ] **CTRL-08 — Latency badge:** Confirm the badge is readable, reports plausible round-trip time, and
   changes from green to orange at 50 ms or above under controlled impairment.
 - [ ] **CTRL-09 — Accessibility settings:** Check larger text, Bold Text, Increase Contrast, Reduce
   Motion, and VoiceOver on at least one iPhone. Critical actions must remain discoverable and usable.
 - [ ] **CTRL-10 — Thumb stick:** With the default touch style, play Bumper Brawl, Paint Rush, Hot Fuse,
-  and Cash Chase. Touching the pad does not steer until the thumb travels, and letting go stops steering
+  and Cash Chase. Touching anywhere does not steer until the thumb travels, and letting go stops steering
   (Bumper Brawl still glides on the ice). Reversing after a long drag responds at once. Start near each
-  edge of the pad and check that every direction still reaches full speed. With Larger Text, scroll
-  the pad near the top and bottom. Reach full speed before entering the system gesture areas.
+  edge of the screen and check that every direction still reaches full speed.
+- [ ] **CTRL-11 — Eyes-free play:** Watch the TV and steer from the top and bottom of the phone.
+  Swipe with two fingers independently in Snake Pit. Tap near each corner to FLAP. Confirm that
+  bench, spectator and ballot controls still use the familiar layout.
+- [ ] **CTRL-12 — Control ticks on iPhone:** Feel a soft landing, distinct turns and a firmer DASH.
+  Reverse the stick through neutral for one center tap. Release silently. Reach full travel, back
+  off, and repeat. Cross each map midline, reverse, and try both paddle ends. Check rapid FLAPs,
+  arrow taps and swipe turns. Trackpad steering skips stick center and rim ticks. Tilt stays silent.
+  Switch Control ticks off, confirm game haptics remain, then relaunch to check persistence.
 
 ### Reconnection and lifecycle
 

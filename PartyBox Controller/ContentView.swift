@@ -196,8 +196,29 @@ private struct ConnectedControllerView: View {
     let hostName: String
     @State private var showingHistory = false
     @State private var showingSettings = false
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
 
     var body: some View {
+        Group {
+            if !voiceOver, !switchControl, case .game(let envelope) = coordinator.layout,
+               let screen = coordinator.controllerScreen,
+               let mode = PlayMode(screen, arrows: coordinator.arrowPadEnabled) {
+                PlayControllerView(
+                    coordinator: coordinator, screen: screen, gameID: envelope.gameID,
+                    playerLabel: playerLabel, mode: mode, showingSettings: $showingSettings
+                )
+                .id(coordinator.touchGestureGeneration)
+            } else {
+                classic
+            }
+        }
+        .sheet(isPresented: $showingSettings) {
+            ControllerSettingsView(coordinator: coordinator) { showingSettings = false }
+        }
+    }
+
+    private var classic: some View {
         VStack(spacing: 0) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
@@ -266,9 +287,6 @@ private struct ConnectedControllerView: View {
         }
         .sheet(isPresented: $showingHistory) {
             PersonalHistoryView(coordinator: coordinator) { showingHistory = false }
-        }
-        .sheet(isPresented: $showingSettings) {
-            ControllerSettingsView(coordinator: coordinator) { showingSettings = false }
         }
     }
 
@@ -483,7 +501,7 @@ private struct ControllerComponentView: View {
                     .accessibilityIdentifier(value.id)
             }
         case .directionPad(let value):
-            if coordinator.swipeControlsEnabled {
+            if !coordinator.arrowPadEnabled {
                 SwipePad(component: value, accent: accent, gameID: gameID, coordinator: coordinator)
             } else {
                 DirectionPad(component: value, accent: accent, gameID: gameID, coordinator: coordinator)
@@ -529,6 +547,7 @@ private struct ControllerComponentView: View {
         switch button.route {
         case .game(let actionID):
             let action = coordinator.gamePress(id: actionID, gameID: gameID)
+            coordinator.controlEdges([actionID == "bumper.dash" ? .firmPress : .press])
             Task { await coordinator.sendGameAction(action, gameID: gameID) }
         case .spectatorVote:
             Task { await coordinator.sendSpectator(.vote(button.id)) }
@@ -568,7 +587,7 @@ private struct ControllerComponentView: View {
     }
 }
 
-private struct DirectionPad: View {
+struct DirectionPad: View {
     let component: DirectionPadComponent
     let accent: Color
     let gameID: String
@@ -600,6 +619,7 @@ private struct DirectionPad: View {
 
     private func directionButton(_ symbol: String, label: String, value: String) -> some View {
         Button {
+            coordinator.controlEdges([.press, .direction])
             Task { await coordinator.sendGameAction(id: component.id, value: .choice(value), gameID: gameID) }
         } label: {
             VStack(spacing: 3) {
@@ -620,10 +640,7 @@ private struct AxisSurface: View {
     @State private var lastLocation: CGPoint?
     @State private var heading = SwipeGestureInterpreter.HeadingTracker()
     @State private var stick = ThumbStickTracker()
-#if DEBUG
-    // XCUITest's drag returns only after release, when the axes are already neutral.
-    @State private var observedSteering = false
-#endif
+    @State private var detector = ControlEdges()
 
     private var behavior: AxisTouchBehavior {
         .init(swipe: component.swipe, swipeControlsEnabled: coordinator.swipeControlsEnabled)
@@ -670,6 +687,11 @@ private struct AxisSurface: View {
                             lastLocation = nil
                             _ = heading.end()
                             stick.end()
+                            detector = ControlEdges()
+                            coordinator.controlEdges([.press])
+                            if behavior == .relative {
+                                _ = detector.place(x: coordinator.client.inputAxisX, y: coordinator.client.inputAxisY)
+                            }
                             updateAxes(at: location, screen: screen, width: width, height: height)
                         case .moved:
                             updateAxes(at: location, screen: screen, width: width, height: height)
@@ -692,23 +714,11 @@ private struct AxisSurface: View {
             }
             .frame(height: component.binding == .twoDimensional ? 250 : 170)
             Text(instruction).font(.caption.monospaced().weight(.black)).foregroundStyle(.white.opacity(0.48))
-#if DEBUG
-                .accessibilityIdentifier(observedSteering ? "controller.steering.observed" : "")
-#endif
         }
     }
 
     private var knob: some View {
-        ZStack {
-            Circle().fill(accent)
-                .frame(width: AxisSurfaceGeometry.knobDiameter, height: AxisSurfaceGeometry.knobDiameter)
-                .shadow(color: accent, radius: 20)
-            if let player = coordinator.currentPlayer {
-                Image(systemName: player.mark.systemImageName)
-                    .font(.title2.weight(.black))
-                    .foregroundStyle(.black.opacity(0.8))
-            }
-        }
+        PlayKnob(accent: accent, symbol: coordinator.currentPlayer?.mark.systemImageName)
     }
 
     /// A ring marks the stick's center, which follows the thumb while it is down.
@@ -736,15 +746,12 @@ private struct AxisSurface: View {
             let x = AxisSurfaceGeometry.normalizedCoordinate(location: location.x, extent: width)
             let y = twoDimensional
                 ? -AxisSurfaceGeometry.normalizedCoordinate(location: location.y, extent: height) : 0
+            coordinator.controlEdges(detector.place(x: x, y: y))
             coordinator.setTouchAxes(axisX: x, axisY: y)
         case .thumbStick:
             let aim = stick.update(to: location, screen: screen)
+            coordinator.controlEdges(detector.steer(x: aim.x, y: aim.y, trackpad: false))
             coordinator.setTouchAxes(axisX: aim.x, axisY: twoDimensional ? aim.y : 0)
-#if DEBUG
-            if coordinator.configuration.isUITesting, coordinator.client.inputAxisX != 0 || coordinator.client.inputAxisY != 0 {
-                observedSteering = true
-            }
-#endif
         case .relative:
             defer { lastLocation = location }
             guard let previous = lastLocation else { return }
@@ -754,9 +761,11 @@ private struct AxisSurface: View {
             let y = twoDimensional ? SwipeGestureInterpreter.relativeAxis(
                 current: coordinator.client.inputAxisY, delta: previous.y - location.y, extent: height
             ) : 0
+            coordinator.controlEdges(detector.place(x: x, y: y))
             coordinator.setTouchAxes(axisX: x, axisY: y)
         case .heading:
             guard let aim = heading.update(to: location) else { return }
+            coordinator.controlEdges(detector.steer(x: aim.x, y: aim.y, trackpad: true))
             if twoDimensional {
                 coordinator.setTouchAxes(axisX: aim.x, axisY: aim.y)
             } else {
@@ -805,10 +814,12 @@ private struct SwipePad: View {
                 GameplayTouchSurface { phase, location, _ in
                     switch phase {
                     case .began:
+                        coordinator.controlEdges([.press])
                         tracker.end()
                         _ = tracker.update(to: location)
                     case .moved:
                         guard let direction = tracker.update(to: location) else { return }
+                        coordinator.controlEdges([.direction])
                         shownDirection = direction
                         Task { await coordinator.sendGameAction(id: component.id, value: .choice(direction), gameID: gameID) }
                     case .ended, .cancelled:
@@ -822,6 +833,7 @@ private struct SwipePad: View {
             .accessibilityActions {
                 ForEach(["up", "down", "left", "right"], id: \.self) { direction in
                     Button(direction.capitalized) {
+                        coordinator.controlEdges([.direction])
                         shownDirection = direction
                         Task { await coordinator.sendGameAction(id: component.id, value: .choice(direction), gameID: gameID) }
                     }
@@ -895,7 +907,7 @@ private struct TouchStyleToggle: View {
             coordinator.swipeControlsEnabled.toggle()
         } label: {
             Label(
-                coordinator.swipeControlsEnabled ? "SWIPE CONTROLS  •  TAP FOR BUTTONS" : "BUTTON CONTROLS  •  TAP FOR SWIPE",
+                coordinator.swipeControlsEnabled ? "SWIPE  •  TAP FOR THUMB STICK" : "THUMB STICK  •  TAP FOR SWIPE",
                 systemImage: coordinator.swipeControlsEnabled ? "hand.draw" : "dpad"
             )
             .font(.caption.monospaced().weight(.black))
@@ -1145,21 +1157,35 @@ private struct PersonalHistoryView: View {
 }
 
 private struct ControllerSettingsView: View {
+    @State private var showingHistory = false
     @Bindable var coordinator: ControllerCoordinator
     let dismiss: () -> Void
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("SESSION") {
+                    Button("Match history") { showingHistory = true }
+                    Button("Disconnect", role: .destructive) {
+                        dismiss()
+                        Task { await coordinator.returnToPicker() }
+                    }
+                    .accessibilityIdentifier("controller.settings.disconnect")
+                }
                 Section("CONTROLS") {
                     SteeringSourcePicker(coordinator: coordinator)
                         .accessibilityIdentifier("controller.settings.steeringSource")
-                    Picker("Touch style", selection: $coordinator.swipeControlsEnabled) {
-                        Text("Buttons & stick").tag(false)
+                    Picker("Stick and pad style", selection: $coordinator.swipeControlsEnabled) {
+                        Text("Thumb stick").tag(false)
                         Text("Swipe (trackpad)").tag(true)
                     }
                     .accessibilityIdentifier("controller.settings.touchStyle")
-                    Text("Swipe turns arrow pads into a swipe pad. Pong and Last Light move like a trackpad, and in the other steering games you keep going the way you swiped until you tap.")
+                    Picker("Snake Pit turns", selection: $coordinator.arrowPadEnabled) {
+                        Text("Swipe").tag(false)
+                        Text("Arrows").tag(true)
+                    }
+                    .accessibilityIdentifier("controller.settings.snakeTurns")
+                    Text("Swipe nudges the paddle or target like a trackpad. In stick games, swipe to keep moving and tap to stop.")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("CALIBRATE CURRENT POSITION") { coordinator.calibrateMotion() }
                         .disabled(!coordinator.motionControlEnabled || !coordinator.canCalibrateMotion)
@@ -1173,11 +1199,16 @@ private struct ControllerSettingsView: View {
                 Section("PHONE EFFECTS") {
                     Toggle("Screen color cues", isOn: $coordinator.deviceEffectsEnabled)
                     Toggle("Haptics", isOn: $coordinator.hapticsEnabled)
+                    Toggle("Control ticks", isOn: $coordinator.controlTicksEnabled)
+                        .disabled(!coordinator.hapticsEnabled)
                     Text("Cues are brief and gentle. PartyBox never uses the torch or phone speakers.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
             .navigationTitle("Controller Settings")
+            .sheet(isPresented: $showingHistory) {
+                PersonalHistoryView(coordinator: coordinator) { showingHistory = false }
+            }
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("DONE", action: dismiss) } }
         }
         .preferredColorScheme(.dark)
@@ -1370,7 +1401,7 @@ private enum ControllerTheme {
     static let lime = Color.controllerHex(ArcadePalette.lime)
 }
 
-private extension Color {
+extension Color {
     static func controllerHex(_ value: String) -> Color {
         guard let rgb = ArcadePalette.rgb(value) else { return .white }
         return Color(red: rgb.red, green: rgb.green, blue: rgb.blue)

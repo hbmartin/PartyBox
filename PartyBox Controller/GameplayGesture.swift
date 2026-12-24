@@ -111,3 +111,34 @@ struct GameplayPressState {
         return false
     }
 }
+
+struct PlayTouchSurface: UIViewRepresentable {
+    let handle: (Int, GameplayTouchSurface.Phase, CGPoint, CGRect) -> Void
+
+    func makeUIView(context: Context) -> TouchView {
+        let view = TouchView()
+        view.isMultipleTouchEnabled = true
+        view.isOpaque = false
+        view.accessibilityElementsHidden = true
+        return view
+    }
+
+    func updateUIView(_ view: TouchView, context: Context) {
+        view.handle = handle
+    }
+
+    final class TouchView: UIView {
+        var handle: ((Int, GameplayTouchSurface.Phase, CGPoint, CGRect) -> Void)?
+
+        private func report(_ touches: Set<UITouch>, phase: GameplayTouchSurface.Phase) {
+            for touch in touches.sorted(by: { $0.timestamp < $1.timestamp }) {
+                handle?(Int(bitPattern: ObjectIdentifier(touch)), phase, touch.location(in: self), bounds)
+            }
+        }
+
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) { report(touches, phase: .began) }
+        override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) { report(touches, phase: .moved) }
+        override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { report(touches, phase: .ended) }
+        override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { report(touches, phase: .cancelled) }
+    }
+}

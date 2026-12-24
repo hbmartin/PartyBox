@@ -121,6 +121,21 @@ final class ControllerCoordinator {
     private var presentation = PhonePresentation()
     private let input: PhoneInput
     private let effects = PhoneEffects()
+    private let controlTicker: any ControlTicking
+    @ObservationIgnored private var tickLimiter = ControlTickLimiter()
+    var controlTicksEnabled: Bool {
+        didSet { defaults.set(controlTicksEnabled, forKey: "partybox.controlTicksEnabled") }
+    }
+
+    func controlEdges(_ edges: [ControlEdge]) {
+        guard !edges.isEmpty, PhoneEffects.controlTickPolicy(
+            effectsGloballyDisabled: configuration.disableEffects, hapticsEnabled: hapticsEnabled,
+            controlTicksEnabled: controlTicksEnabled, sceneActive: isSceneActive
+        ) else { return }
+        for edge in edges where tickLimiter.accepts(edge, at: .now) {
+            controlTicker.tick(edge)
+        }
+    }
     var roster: [PlayerInfo] { presentation.roster }
     var layout: ControllerLayout { presentation.layout }
     var controllerScreen: ControllerScreen? { presentation.controllerScreen }
@@ -153,13 +168,23 @@ final class ControllerCoordinator {
     }
     var usesMotionSteering: Bool { motionControlEnabled && canUseMotionSteering }
     var touchGestureGeneration: Int { input.touchGestureGeneration }
-    /// Swipe (trackpad) touch style: arrow pads become swipe pads and drag
-    /// surfaces move relatively instead of jumping to the finger.
+    var arrowPadEnabled: Bool {
+        didSet {
+            guard oldValue != arrowPadEnabled else { return }
+            defaults.set(arrowPadEnabled, forKey: "partybox.arrowPadEnabled")
+            if controllerScreen?.components.contains(where: { if case .directionPad = $0 { true } else { false } }) == true {
+                resetTouchGestures()
+            }
+        }
+    }
+    /// Swipe (trackpad) applies only to axis surfaces.
     var swipeControlsEnabled: Bool {
         didSet {
             guard oldValue != swipeControlsEnabled else { return }
             defaults.set(swipeControlsEnabled, forKey: "partybox.swipeControlsEnabled")
-            if !usesMotionSteering { resetTouchGestures() }
+            if !usesMotionSteering, let controllerScreen, SwipeGestureInterpreter.offersTouchStyle(controllerScreen) {
+                resetTouchGestures()
+            }
         }
     }
     var deviceEffectsEnabled: Bool {
@@ -208,10 +233,12 @@ final class ControllerCoordinator {
         configuration suppliedConfiguration: ControllerLaunchConfiguration? = nil,
         historyFileURL: URL? = nil,
         motionSampler: (any MotionSampling)? = nil,
+        controlTicker: (any ControlTicking)? = nil,
         diagnosticsExporter: DiagnosticsExporter? = nil
     ) {
         let configuration = suppliedConfiguration ?? .current
         self.configuration = configuration
+        self.controlTicker = controlTicker ?? PhoneControlTicker()
         let defaults = defaults
             ?? configuration.defaultsSuite.flatMap(UserDefaults.init(suiteName:))
             ?? .standard
@@ -228,8 +255,10 @@ final class ControllerCoordinator {
         Self.resetLegacyMotionCalibration(in: defaults)
         Self.migrateMotionCalibrationProjection(in: defaults)
         motionControlEnabled = defaults.bool(forKey: "partybox.motionControlEnabled")
+        arrowPadEnabled = defaults.bool(forKey: "partybox.arrowPadEnabled")
         swipeControlsEnabled = defaults.bool(forKey: "partybox.swipeControlsEnabled")
         deviceEffectsEnabled = defaults.object(forKey: "partybox.deviceEffectsEnabled") as? Bool ?? true
+        controlTicksEnabled = defaults.object(forKey: "partybox.controlTicksEnabled") as? Bool ?? true
         hapticsEnabled = defaults.object(forKey: "partybox.hapticsEnabled") as? Bool ?? true
         motionNeutralProjectionX = Float(defaults.double(forKey: MotionCalibrationDefaults.projectionX))
         motionNeutralProjectionY = Float(defaults.double(forKey: MotionCalibrationDefaults.projectionY))
@@ -803,6 +832,7 @@ final class ControllerCoordinator {
         presentation.roster = players
         // Fixtures fully determine the touch style so scenarios never leak into each other.
         swipeControlsEnabled = scenario.hasSuffix("-swipe")
+        arrowPadEnabled = scenario == "snake-pit-arrows"
         switch scenario {
         case "empty-picker": client.configureFixture(state: .browsing)
         case "populated-picker": client.configureFixture(state: .browsing, hosts: [host, incompatible].compactMap { $0 })
@@ -849,7 +879,7 @@ final class ControllerCoordinator {
                 ]
             )
             presentation.layout = .game(.init(gameID: "pong", payload: (try? PartyBoxWireCodec.encode(screen)) ?? Data()))
-        case "snake-pit", "snake-pit-swipe":
+        case "snake-pit", "snake-pit-arrows":
             client.configureFixture(state: .connected("Living Room PartyBox"), player: currentPlayer)
             let screen = ControllerScreen(
                 accessibilityID: "controller.layout.snake-pit",
