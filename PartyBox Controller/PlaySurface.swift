@@ -116,7 +116,9 @@ struct PlaySurfaceInterpreter {
                     edges = [.direction]
                     return .turn(pad.id, turn)
                 }
-                if phase == .ended, let target, TurnTarget.hit(point, in: bounds) == target {
+                // Below the flick threshold, keep the original tap target even
+                // when a roll carries the finger just beyond its boundary.
+                if phase == .ended, let target {
                     edges = [.direction]
                     return .turn(pad.id, target.rawValue)
                 }

@@ -132,6 +132,12 @@ struct PlaySurfaceTests {
         #expect(send(&input, 1, .ended, 200, 330) == .turn("pad", "up"))
     }
 
+    @Test func chevronTapCanRollPastTargetBoundary() {
+        var input = PlaySurfaceInterpreter(mode: .swipe(pad), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 200, 300)
+        #expect(send(&input, 1, .ended, 200, 290) == .turn("pad", "up"))
+    }
+
     @Test func chevronFlickPrefersTravelOverThePrintedArrow() {
         var input = PlaySurfaceInterpreter(mode: .swipe(pad), trackpad: false, motion: false)
         _ = send(&input, 1, .began, 200, 320)
