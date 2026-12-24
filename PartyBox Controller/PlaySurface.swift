@@ -202,8 +202,10 @@ struct PlaySurfaceInterpreter {
             let moved = hypot(point.x - thumb.origin.x, point.y - thumb.origin.y) >= threshold
             if phase == .moved, !moved { return nil }
             interior = nil
-            for id in edgeContacts.keys {
-                edgeContacts[id]?.canTap = false
+            if phase != .moved {
+                for id in edgeContacts.keys {
+                    edgeContacts[id]?.canTap = false
+                }
             }
             if button == nil, phase != .moved, let owner = steeringFinger, let location = stick.thumb {
                 return updateAxis(axis, finger: owner, phase: .moved, point: location,
@@ -221,8 +223,7 @@ struct PlaySurfaceInterpreter {
             let travel = max(contact.travel, distance)
             if phase != .moved {
                 edgeContacts[finger] = nil
-                if phase == .ended, contact.canTap, interior != nil,
-                   steeringFinger == nil, travel < Self.dragThreshold {
+                if phase == .ended, contact.canTap, steeringFinger != finger, travel < Self.dragThreshold {
                     interior?.pressed = true
                     return dash(button)
                 }
@@ -246,6 +247,7 @@ struct PlaySurfaceInterpreter {
                 }
             } else {
                 edgeContacts[finger]?.travel = travel
+                if let owner = steeringFinger, edgeContacts[owner] == nil { return nil }
                 let threshold = trackpad ? SwipeGestureInterpreter.headingThreshold : ThumbStickTracker.minimumTravel
                 let short = distance < threshold
                 if short {
@@ -288,7 +290,8 @@ struct PlaySurfaceInterpreter {
         current: (x: Float, y: Float), provisional: Bool = false
     ) {
         if !provisional {
-            edgeContacts.removeAll()
+            // Preserve unresolved bezel taps when their thumb starts dragging.
+            edgeContacts = edgeContacts.filter { $0.key != finger && $0.value.canTap }
             interior = nil
         }
         steeringFinger = nil
