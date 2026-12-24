@@ -156,6 +156,8 @@ struct PlaySurfaceTests {
         _ = send(&input, 3, .began)
         #expect(send(&input, 4, .began, 396) == nil)
         #expect(send(&input, 3, .ended) == .axes(0, 0))
+        #expect(send(&input, 4, .moved, 384) == nil)
+        #expect(send(&input, 4, .ended, 396) == nil)
     }
 
     @Test func restingGripAllowsSwipeStopAndStandaloneBezelTap() {
@@ -200,8 +202,9 @@ struct PlaySurfaceTests {
         var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
         _ = send(&input, 1, .began, 4)
         _ = send(&input, 2, .began)
-        #expect(send(&input, 3, .began, tapX) == .press("dash"))
-        #expect(send(&input, 3, .ended, tapX) == nil)
+        let bezel = tapX == 396
+        #expect(send(&input, 3, .began, tapX) == (bezel ? nil : .press("dash")))
+        #expect(send(&input, 3, .ended, tapX) == (bezel ? .press("dash") : nil))
         #expect(send(&input, 2, .moved, 160) == .axes(1, 0))
     }
 
@@ -243,7 +246,7 @@ struct PlaySurfaceTests {
         _ = send(&input, 1, .moved, 0)
         _ = send(&input, 2, .began)
         _ = send(&input, 1, .ended, 0)
-        #expect(send(&input, 3, .began, 396) == .press("dash"))
+        #expect(send(&input, 3, .began, 396) == nil)
         #expect(send(&input, 3, .moved, 336) == .axes(-1, 0))
         #expect(send(&input, 2, .ended) == nil)
     }
@@ -266,6 +269,62 @@ struct PlaySurfaceTests {
         #expect(send(&input, 1, .moved, 0) == .axes(-1, 0))
         #expect(send(&input, 2, .moved, 336) == .axes(-1, 0))
         #expect(send(&input, 1, .ended, 0) == nil)
+    }
+
+    @Test func shortPushWithRestingThumbSurvivesDashDriftAndReplant() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 8)
+        _ = send(&input, 2, .began)
+        #expect(send(&input, 1, .moved, 0) == .axes(-1, 0))
+        #expect(send(&input, 2, .moved, 106) == nil)
+        #expect(send(&input, 3, .began, 200) == .press("dash"))
+        #expect(send(&input, 3, .ended, 200) == nil)
+        #expect(send(&input, 1, .moved, 0) == .axes(-1, 0))
+        #expect(send(&input, 1, .ended, 0) == .axes(0, 0))
+        #expect(send(&input, 4, .began, 8) == nil)
+        #expect(send(&input, 4, .moved, 0) == .axes(-1, 0))
+        #expect(send(&input, 2, .moved, 160) == .axes(1, 0))
+    }
+
+    @Test func buttonlessTapLetsHeldPushResume() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, nil), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 5)
+        _ = send(&input, 1, .moved, 0)
+        #expect(send(&input, 2, .began) == .axes(0, 0))
+        #expect(send(&input, 2, .ended) == .axes(-1, 0))
+        #expect(send(&input, 1, .moved, 5) == .axes(0, 0))
+    }
+
+    @Test func shortChevronFlickLeavingTargetFollowsTravel() {
+        var input = PlaySurfaceInterpreter(mode: .swipe(pad), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 200, 340)
+        #expect(send(&input, 1, .ended, 200, 349) == .turn("pad", "down"))
+    }
+
+    @Test func rollingBezelTapKeepsRestingThumbAvailable() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 4)
+        _ = send(&input, 2, .began)
+        #expect(send(&input, 3, .began, 396) == nil)
+        #expect(send(&input, 3, .moved, 399.5) == nil)
+        #expect(send(&input, 3, .moved, 386) == nil)
+        #expect(send(&input, 3, .ended, 386) == .press("dash"))
+        #expect(send(&input, 2, .moved, 160) == .axes(1, 0))
+    }
+
+    @Test func swipeBezelTapDashesButSettlingGripAllowsStop() {
+        for settling in [true, false] {
+            var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: true, motion: false)
+            _ = send(&input, 1, .began, 4)
+            _ = send(&input, 2, .began)
+            #expect(send(&input, 3, .began, 396) == nil)
+            if settling {
+                #expect(send(&input, 3, .moved, 384) == nil)
+            }
+            #expect(send(&input, 3, .ended, 396) == (settling ? nil : .press("dash")))
+            #expect(send(&input, 2, .ended) == (settling ? .axes(0, 0) : nil))
+            #expect(send(&input, 1, .ended, 4) == (settling ? .axes(0, 0) : nil))
+        }
     }
 
     @Test func edgeDriftLeavesPendingThumbAtNeutral() {
