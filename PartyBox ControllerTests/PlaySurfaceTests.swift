@@ -310,6 +310,18 @@ struct PlaySurfaceTests {
         #expect(send(&input, 1, .ended, 200, 349) == .turn("pad", "down"))
     }
 
+    @Test func bezelGripOutlivingSteeringCannotDashOnRelease() {
+        for swipe in [true, false] {
+            var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: swipe, motion: false)
+            _ = send(&input, 1, .began, 4)
+            _ = send(&input, 2, .began)
+            _ = send(&input, 3, .began, 396)
+            _ = send(&input, 2, .moved, 160)
+            _ = send(&input, 2, .ended, 160)
+            #expect(send(&input, 3, .ended, 396) == nil)
+        }
+    }
+
     @Test func pendingBezelTapSurvivesThumbStartingToSteer() {
         for swipe in [true, false] {
             var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: swipe, motion: false)

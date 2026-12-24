@@ -323,6 +323,8 @@ struct PlaySurfaceInterpreter {
         }
         guard steeringFinger == finger else { return nil }
         if phase == .ended || phase == .cancelled {
+            // A bezel contact held longer than the steering stroke is a grip.
+            edgeContacts = edgeContacts.filter { !$0.value.canTap }
             steeringFinger = nil
             lastLocation = nil
             stick.end()
