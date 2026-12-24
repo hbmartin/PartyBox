@@ -1182,9 +1182,10 @@ struct PartyBox_ControllerTests {
         #expect(abs(corner.x - 0.707_1) < 0.001 && abs(corner.y + 0.707_1) < 0.001, "Full strength is a circle")
     }
 
-    @Test func thumbStickUsesInsetTravelAndIgnoresEdgesAlreadyBehindTheThumb() {
+    @Test func thumbStickUsesSafeAreaWithContinuousMinimumTravelAcrossInsets() {
         let safe = CGRect(x: 0, y: 50, width: 320, height: 400)
-        for (start, end, expected) in [(80.0, 58.0, 1.0), (420, 442, -1), (48, 47, 1.0 / 60)] {
+        for (start, end, expected) in [(80.0, 58.0, 1.0), (420, 442, -1), (52, 51, 0.1),
+                                       (50, 49, 0.1), (48, 47, 0.1), (48, 38, 1), (456, 466, -1)] {
             var stick = ThumbStickTracker()
             _ = stick.update(to: CGPoint(x: 100, y: start), screen: safe)
             let value = stick.update(to: CGPoint(x: 100, y: end), screen: safe)

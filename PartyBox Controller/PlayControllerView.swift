@@ -47,12 +47,7 @@ struct PlayControllerView: View {
             } else {
                 GeometryReader { proxy in
                     let pad = padFrame(in: proxy.size)
-                    PlayTouchSurface { finger, phase, point, bounds in
-                        handle(finger, phase, point: point, bounds: bounds, pad: pad)
-                    }
-                    .allowsHitTesting(!showingSettings)
                     visual(size: proxy.size, pad: pad)
-                        .allowsHitTesting(false)
                 }
                 .ignoresSafeArea()
             }
@@ -97,7 +92,18 @@ struct PlayControllerView: View {
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .padding(.horizontal, 22)
             .padding(.vertical, 12)
-            .allowsHitTesting(false)
+            .allowsHitTesting(modeUsesSurface)
+            // Direct touches go to the interpreter. The buttons underneath remain
+            // reachable through accessibility activation and keyboard shortcuts.
+            if modeUsesSurface {
+                GeometryReader { proxy in
+                    PlayTouchSurface { finger, phase, point, bounds, safeArea in
+                        handle(finger, phase, point: point, bounds: bounds, safeArea: safeArea,
+                               pad: padFrame(in: proxy.size))
+                    }
+                }
+                .ignoresSafeArea()
+            }
         }
         .overlay(alignment: .topTrailing) {
             Button {
@@ -122,6 +128,11 @@ struct PlayControllerView: View {
         .onDisappear { cancelTouches() }
     }
 
+    private var modeUsesSurface: Bool {
+        if case .arrows = mode { return false }
+        return true
+    }
+
     private var hint: String {
         switch mode {
         case .tap: return "TAP ANYWHERE TO FLAP"
@@ -135,7 +146,7 @@ struct PlayControllerView: View {
                 return button == nil ? "TILT TO STEER" : "TILT TO STEER  •  TAP TO DASH"
             }
             let steer = coordinator.swipeControlsEnabled ? "SWIPE TO STEER  •  TAP TO STOP" : "DRAG ANYWHERE TO STEER"
-            if button != nil { return steer + "  •  SECOND FINGER: DASH" }
+            if button != nil { return steer }
             return coordinator.swipeControlsEnabled ? steer : steer + "  •  LET GO TO STOP"
         }
     }
@@ -154,12 +165,24 @@ struct PlayControllerView: View {
         case .tap(let button):
             actionLabel(button, large: true).position(center)
         case .swipe(let component):
-            Image(systemName: direction.map { "arrow." + $0 } ?? "hand.draw")
-                .font(.system(size: 108, weight: .black))
-                .foregroundStyle(accent)
-                .shadow(color: accent.opacity(0.4), radius: 24)
-                .position(center)
-                .accessibilityIdentifier(component.id + ".swipe")
+            VStack(spacing: 8) {
+                turnButton(component, "up", key: .upArrow)
+                HStack(spacing: 18) {
+                    turnButton(component, "left", key: .leftArrow)
+                    Image(systemName: direction.map { "arrow." + $0 } ?? "hand.draw")
+                        .font(.system(size: 80, weight: .black))
+                        .frame(width: 100, height: 100)
+                        .shadow(color: accent.opacity(0.4), radius: 24)
+                        .accessibilityHidden(true)
+                    turnButton(component, "right", key: .rightArrow)
+                }
+                turnButton(component, "down", key: .downArrow)
+            }
+            .foregroundStyle(accent)
+            .position(center)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier(component.id + ".swipe")
+            .accessibilityValue(direction ?? "")
         case .stick(let axis, _):
             let radius = ThumbStickTracker.radius
             let stick = interpreter?.stick
@@ -196,18 +219,45 @@ struct PlayControllerView: View {
         }
     }
 
+    private func turnButton(_ pad: DirectionPadComponent, _ turn: String, key: KeyEquivalent) -> some View {
+        Button {
+            guard !showingSettings else { return }
+            coordinator.controlEdges([.direction])
+            deliver(.turn(pad.id, turn))
+        } label: {
+            Image(systemName: "chevron." + turn)
+                .font(.title2.bold())
+                .frame(width: 44, height: 44)
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(key, modifiers: [])
+        .accessibilityLabel("Turn " + turn)
+        .accessibilityIdentifier(pad.id + ".swipe." + turn)
+    }
+
     private func actionLabel(_ button: ActionButtonComponent, large: Bool) -> some View {
-        Text(button.label)
-            .font(.system(size: large ? 74 : 26, weight: .black, design: .rounded))
+        Button {
+            guard !showingSettings, case .game(let id) = button.route else { return }
+            coordinator.controlEdges([large ? .press : .firmPress])
+            deliver(.press(id))
+        } label: {
+            VStack(spacing: 4) {
+                if !large && !coordinator.usesMotionSteering {
+                    Text("SECOND FINGER").font(.caption.monospaced().bold())
+                }
+                Text(button.label)
+                    .font(.system(size: large ? 74 : 26, weight: .black, design: .rounded))
+            }
             .foregroundStyle(accent)
-            .padding(.horizontal, 28)
-            .padding(.vertical, 12)
-            .background(accent.opacity(0.14), in: Capsule())
             .phaseAnimator([false, true], trigger: pressCount) { view, active in
                 view.scaleEffect(active ? 1.12 : 1).brightness(active ? 0.35 : 0)
             } animation: { _ in .easeOut(duration: 0.1) }
-            .accessibilityIdentifier(button.id)
-            .accessibilityValue(String(pressCount))
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(.space, modifiers: [])
+        .accessibilityLabel(button.label)
+        .accessibilityIdentifier(button.id)
+        .accessibilityValue(String(pressCount))
     }
 
     private func cancelTouches() {
@@ -216,7 +266,7 @@ struct PlayControllerView: View {
     }
 
     private func handle(
-        _ finger: Int, _ phase: GameplayTouchSurface.Phase, point: CGPoint, bounds: CGRect, pad: CGRect
+        _ finger: Int, _ phase: GameplayTouchSurface.Phase, point: CGPoint, bounds: CGRect, safeArea: CGRect, pad: CGRect
     ) {
         guard !showingSettings else { return }
         if interpreter == nil {
@@ -224,8 +274,12 @@ struct PlayControllerView: View {
                 mode: mode, trackpad: coordinator.swipeControlsEnabled, motion: coordinator.usesMotionSteering
             )
         }
-        let output = interpreter?.handle(finger, phase, at: point, bounds: bounds, pad: pad, current: (x, y))
+        let output = interpreter?.handle(finger, phase, at: point, bounds: bounds, safeArea: safeArea, pad: pad, current: (x, y))
         coordinator.controlEdges(interpreter?.edges ?? [])
+        deliver(output)
+    }
+
+    private func deliver(_ output: PlaySurfaceInterpreter.Output?) {
         switch output {
         case .axes(let horizontal, let vertical):
             coordinator.setTouchAxes(axisX: horizontal, axisY: vertical)

@@ -87,6 +87,9 @@ struct ControlEdgesTests {
         let phone = controller()
         #expect(phone.controlTicksEnabled)
         #expect(!phone.arrowPadEnabled)
+        #expect(phone.usesArrows(assistive: true))
+        phone.arrowPadEnabled = false
+        #expect(!controller().usesArrows(assistive: true))
         phone.controlEdges([.press, .firmPress])
         phone.scenePhaseChanged(isActive: false)
         phone.controlEdges([.press])

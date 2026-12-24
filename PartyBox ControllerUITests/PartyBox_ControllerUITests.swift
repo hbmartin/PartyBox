@@ -102,7 +102,12 @@ final class PartyBox_ControllerUITests: XCTestCase {
             }
         case "snake-pit":
             XCTAssertTrue(element("snake.direction.swipe", in: app).exists)
+            for turn in ["up", "down", "left", "right"] {
+                XCTAssertTrue(app.buttons["snake.direction.swipe.\(turn)"].exists)
+            }
             XCTAssertFalse(element("snake.direction.up", in: app).exists)
+            app.typeKey(.leftArrow, modifierFlags: [])
+            XCTAssertEqual(element("snake.direction.swipe", in: app).value as? String, "left")
         case "last-light":
             XCTAssertTrue(element("light.steer", in: app).exists)
         case "bumper-brawl":
@@ -142,9 +147,14 @@ final class PartyBox_ControllerUITests: XCTestCase {
         let dash = element("bumper.dash", in: app)
         XCTAssertTrue(dash.waitForExistence(timeout: 5))
         XCTAssertFalse(element("controller.settings.open", in: app).exists)
+        XCTAssertTrue(app.buttons["bumper.dash"].exists)
         XCTAssertEqual(dash.value as? String, "0")
         app.twoFingerTap()
-        XCTAssertEqual(dash.value as? String, "1")
+        expectation(for: NSPredicate(format: "value == %@", "1"), evaluatedWith: dash)
+        waitForExpectations(timeout: 2)
+        app.typeKey(" ", modifierFlags: [])
+        expectation(for: NSPredicate(format: "value == %@", "2"), evaluatedWith: dash)
+        waitForExpectations(timeout: 2)
         let menu = element("controller.play.menu", in: app)
         XCTAssertTrue(menu.isHittable)
         menu.tap()
@@ -153,13 +163,35 @@ final class PartyBox_ControllerUITests: XCTestCase {
     }
 
     @MainActor
+    func testChangingTurnsKeepsSettingsOpen() {
+        let app = launch(scenario: "snake-pit")
+        defer { app.terminate() }
+        let menu = element("controller.play.menu", in: app)
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        let turns = element("controller.settings.snakeTurns", in: app)
+        XCTAssertTrue(turns.waitForExistence(timeout: 3))
+        turns.tap()
+        app.buttons["Arrows"].tap()
+        XCTAssertTrue(app.buttons["DONE"].isHittable)
+        app.buttons["DONE"].tap()
+        XCTAssertTrue(element("snake.direction.up", in: app).waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["DONE"].exists)
+    }
+
+    @MainActor
     func testFlapAnywhere() {
         let app = launch(scenario: "sky-hop")
         defer { app.terminate() }
         let flap = element("sky.flap", in: app)
         XCTAssertTrue(flap.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["sky.flap"].exists)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.22)).tap()
-        XCTAssertEqual(flap.value as? String, "1")
+        expectation(for: NSPredicate(format: "value == %@", "1"), evaluatedWith: flap)
+        waitForExpectations(timeout: 2)
+        app.typeKey(" ", modifierFlags: [])
+        expectation(for: NSPredicate(format: "value == %@", "2"), evaluatedWith: flap)
+        waitForExpectations(timeout: 2)
     }
 
     @MainActor

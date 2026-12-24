@@ -53,12 +53,39 @@ struct CashChaseTests {
         }
     }
 
+    @Test func heldSteeringSlidesPastEitherSideOfACorner() {
+        let corner = ChaseCity.buildings[0] + ArcadeVector(x: 72, y: 47)
+        let step = ArcadeVector(x: -4, y: -4)
+        for offset in [-1.0, 1.0] {
+            var p = corner + ArcadeVector(x: 26 + offset, y: 26)
+            for _ in 0..<36 {
+                p = ChaseCity.move(p, by: step, heading: step.angle)
+                let corrected = ChaseCity.move(p, by: .zero, heading: step.angle)
+                #expect(p.distance(to: corrected) < 1e-7)
+            }
+            #expect(offset < 0 ? p.x < corner.x : p.y < corner.y)
+        }
+    }
+
+    @Test func cruisersReachDriversParkedAgainstAWall() {
+        for x in [-435.0, -420.0] {
+            var game = CashChaseSimulation(players: [ids[0]], seed: 42)
+            game.drivers[0].position = .init(x: x, y: -156)
+            game.drivers[0].shield = 0
+            for _ in 0..<30 {
+                _ = game.step(deltaTime: 1, inputs: [:])
+                if game.drivers[0].shield > 0 { break }
+            }
+            #expect(game.drivers[0].shield > 0)
+        }
+    }
+
     @Test func diagonalShoveCannotCutAcrossAFacadeCorner() {
         let building = ChaseCity.buildings[0]
         let start = building + ArcadeVector(x: 96, y: 62)
         // The destination clears the top, but halfway there the car is inside both faces.
         let result = ChaseCity.move(start, by: .init(x: -2, y: 4), heading: 0)
-        #expect(result == start + ArcadeVector(x: 0, y: 4))
+        #expect(result == start + ArcadeVector(x: -0.5, y: 4))
         // A tangent that just grazes the same corner can continue diagonally.
         let tangent = ArcadeVector(x: -1, y: 4)
         #expect(ChaseCity.move(start, by: tangent, heading: 0) == start + tangent)

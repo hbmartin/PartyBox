@@ -87,46 +87,75 @@ enum ChaseCity {
         // A shove can cross a corner even when both endpoints are clear. Clip
         // the path to each projected interval. Contact blocks travel only if
         // all four projections overlap at the same time during the move.
-        func blocked(_ point: ArcadeVector) -> Bool {
-            let travel = point - next
-            return buildings.contains { building in
+        func firstContact(_ travel: ArcadeVector) -> (time: Double, normal: ArcadeVector, building: ArcadeVector)? {
+            var hit: (time: Double, normal: ArcadeVector, building: ArcadeVector)?
+            for building in buildings {
                 let offset = next - building
-                guard abs(offset.x) < dx + abs(travel.x), abs(offset.y) < dy + abs(travel.y) else { return false }
-                var entry = 0.0
+                guard abs(offset.x) < dx + abs(travel.x), abs(offset.y) < dy + abs(travel.y) else { continue }
+                var entry = -Double.infinity
                 var exit = 1.0
-                func clip(_ start: Double, _ change: Double, _ limit: Double) -> Bool {
-                    let extent = limit - 1e-8
-                    guard change != 0 else { return abs(start) < extent }
-                    let a = (-extent - start) / change
-                    let b = (extent - start) / change
-                    entry = max(entry, min(a, b))
+                var normal = ArcadeVector.zero
+                func clip(_ axis: ArcadeVector, _ limit: Double) -> Bool {
+                    let start = offset.dot(axis)
+                    let change = travel.dot(axis)
+                    guard abs(change) > 1e-10 else { return abs(start) < limit - 1e-8 }
+                    let a = (-limit - start) / change
+                    let b = (limit - start) / change
+                    if min(a, b) > entry {
+                        entry = min(a, b)
+                        normal = axis
+                    }
                     exit = min(exit, max(a, b))
-                    return entry < exit
+                    return max(0, entry) < exit
                 }
-                return clip(offset.x, travel.x, dx) && clip(offset.y, travel.y, dy)
-                    && clip(offset.dot(forward), travel.dot(forward), along)
-                    && clip(offset.dot(forward.perpendicular), travel.dot(forward.perpendicular), across)
+                guard clip(.init(x: 1, y: 0), dx), clip(.init(x: 0, y: 1), dy),
+                      clip(forward, along), clip(forward.perpendicular, across),
+                      entry >= -1e-7, entry < (hit?.time ?? 1) else { continue }
+                hit = (max(0, entry), normal, building)
             }
+            return hit
         }
-        let target = ArcadeVector(
-            x: min(584, max(-584, next.x + delta.x)),
-            y: min(374, max(-374, next.y + delta.y))
-        )
-        if !blocked(target) { return target }
-        let horizontal = ArcadeVector(x: target.x, y: next.y)
-        if horizontal != next, !blocked(horizontal) { return horizontal }
-        let vertical = ArcadeVector(x: next.x, y: target.y)
-        return blocked(vertical) ? next : vertical
+
+        // Advance to contact before sliding. Sweep the slide too, in case it reaches another wall.
+        var remaining = delta
+        for _ in 0..<3 {
+            let target = ArcadeVector(
+                x: min(584, max(-584, next.x + remaining.x)),
+                y: min(374, max(-374, next.y + remaining.y))
+            )
+            let travel = target - next
+            guard let hit = firstContact(travel) else { return target }
+            next += travel * hit.time
+            let tangent = hit.normal.perpendicular
+            var slide = travel.dot(tangent)
+            // A driver pushes straight along its own heading. When a corner hits
+            // off-center on the bumper, steer around it toward the nearer end.
+            if abs(slide) < 1e-8, hit.normal == forward, c > 1e-8, s > 1e-8 {
+                let offset = next - hit.building
+                let corner = ArcadeVector(x: copysign(72, offset.x), y: copysign(47, offset.y))
+                let lateral = (offset - corner).dot(tangent)
+                if abs(lateral) > 1e-8 {
+                    slide = travel.length * lateral / (ChaseFootprint.width / 2)
+                }
+            }
+            guard abs(slide) > 1e-8 else { break }
+            remaining = tangent * (slide * (1 - hit.time))
+        }
+        return next
     }
 
     /// On this rectangular grid every pair of junctions has a Manhattan
     /// route. Choose the first turn, cutting straight across open lots.
-    static func route(from p: ArcadeVector, to goal: ArcadeVector) -> ArcadeVector {
+    static func route(from p: ArcadeVector, to goal: ArcadeVector, contactDistance: Double = 0) -> ArcadeVector {
         func clear(_ offset: ArcadeVector) -> Bool {
             let steps = Int(offset.length / 18) + 1
             return !(1..<steps).contains { blocked(p + offset * (Double($0) / Double(steps))) }
         }
-        if clear(goal - p) { return (goal - p).normalized() }
+        // Police only need a clear path up to body contact. The parked
+        // driver's center can be inside the turning clearance beside a wall.
+        let direct = goal - p
+        let approach = direct.normalized() * max(0, direct.length - contactDistance)
+        if clear(approach) { return direct.normalized() }
         var best = Double.infinity
         var direction = goal - p
         for junction in crossings {
@@ -393,7 +422,7 @@ struct CashChaseSimulation: ArcadeSimulation {
                 }
                 let intercept = target.position + target.velocity * (i.isMultiple(of: 2) ? 0.24 : 0)
                 let goal = ChaseCity.blocked(intercept) ? target.position : intercept
-                police[i].aim = ChaseCity.route(from: p, to: goal)
+                police[i].aim = ChaseCity.route(from: p, to: goal, contactDistance: ChaseFootprint.width)
             }
         }
         for i in police.indices {

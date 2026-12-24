@@ -199,8 +199,10 @@ private struct ConnectedControllerView: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
 
+    @State private var lastPlayTap: ContinuousClock.Instant?
+
     var body: some View {
-        Group {
+        ZStack {
             if !voiceOver, !switchControl, case .game(let envelope) = coordinator.layout,
                let screen = coordinator.controllerScreen,
                let mode = PlayMode(screen, arrows: coordinator.arrowPadEnabled) {
@@ -211,7 +213,25 @@ private struct ConnectedControllerView: View {
                 .id(coordinator.touchGestureGeneration)
             } else {
                 classic
+                    .disabled(lastPlayTap != nil)
+                if lastPlayTap != nil {
+                    Color.clear.ignoresSafeArea().contentShape(Rectangle())
+                        .onTapGesture { lastPlayTap = .now }
+                }
             }
+        }
+        .onChange(of: coordinator.layout.isGame) { _, playing in
+            lastPlayTap = playing ? nil : .now
+        }
+        .task(id: lastPlayTap) {
+            guard let lastPlayTap else { return }
+            do {
+                try await Task.sleep(until: lastPlayTap + .milliseconds(450), clock: .continuous)
+                self.lastPlayTap = nil
+            } catch { /* A new tap restarted the quiet period. */ }
+        }
+        .sheet(isPresented: $showingHistory) {
+            PersonalHistoryView(coordinator: coordinator) { showingHistory = false }
         }
         .sheet(isPresented: $showingSettings) {
             ControllerSettingsView(coordinator: coordinator) { showingSettings = false }
@@ -284,9 +304,6 @@ private struct ConnectedControllerView: View {
                     Task { await coordinator.sendMenu(.back) }
                 }
             }
-        }
-        .sheet(isPresented: $showingHistory) {
-            PersonalHistoryView(coordinator: coordinator) { showingHistory = false }
         }
     }
 
@@ -469,6 +486,8 @@ private struct GameControllerView: View {
 }
 
 private struct ControllerComponentView: View {
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
     let component: ScreenComponent
     let accent: Color
     let gameID: String
@@ -501,7 +520,7 @@ private struct ControllerComponentView: View {
                     .accessibilityIdentifier(value.id)
             }
         case .directionPad(let value):
-            if !coordinator.arrowPadEnabled {
+            if !coordinator.usesArrows(assistive: voiceOver || switchControl) {
                 SwipePad(component: value, accent: accent, gameID: gameID, coordinator: coordinator)
             } else {
                 DirectionPad(component: value, accent: accent, gameID: gameID, coordinator: coordinator)
@@ -597,16 +616,16 @@ struct DirectionPad: View {
         VStack(spacing: 10) {
             HStack {
                 Spacer()
-                directionButton("arrow.up", label: component.upLabel, value: "up")
+                directionButton("arrow.up", label: component.upLabel, value: "up", key: .upArrow)
                 Spacer()
             }
             HStack(spacing: 54) {
-                directionButton("arrow.left", label: component.leftLabel, value: "left")
-                directionButton("arrow.right", label: component.rightLabel, value: "right")
+                directionButton("arrow.left", label: component.leftLabel, value: "left", key: .leftArrow)
+                directionButton("arrow.right", label: component.rightLabel, value: "right", key: .rightArrow)
             }
             HStack {
                 Spacer()
-                directionButton("arrow.down", label: component.downLabel, value: "down")
+                directionButton("arrow.down", label: component.downLabel, value: "down", key: .downArrow)
                 Spacer()
             }
             Text(component.instruction)
@@ -617,7 +636,7 @@ struct DirectionPad: View {
         .accessibilityIdentifier(component.id)
     }
 
-    private func directionButton(_ symbol: String, label: String, value: String) -> some View {
+    private func directionButton(_ symbol: String, label: String, value: String, key: KeyEquivalent) -> some View {
         Button {
             coordinator.controlEdges([.press, .direction])
             Task { await coordinator.sendGameAction(id: component.id, value: .choice(value), gameID: gameID) }
@@ -629,6 +648,7 @@ struct DirectionPad: View {
             .frame(width: 82, height: 64)
         }
         .buttonStyle(ArcadeButtonStyle(color: accent))
+        .keyboardShortcut(key, modifiers: [])
         .accessibilityIdentifier("\(component.id).\(value)")
     }
 }
@@ -1157,6 +1177,8 @@ private struct PersonalHistoryView: View {
 }
 
 private struct ControllerSettingsView: View {
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilitySwitchControlEnabled) private var switchControl
     @State private var showingHistory = false
     @Bindable var coordinator: ControllerCoordinator
     let dismiss: () -> Void
@@ -1180,7 +1202,10 @@ private struct ControllerSettingsView: View {
                         Text("Swipe (trackpad)").tag(true)
                     }
                     .accessibilityIdentifier("controller.settings.touchStyle")
-                    Picker("Snake Pit turns", selection: $coordinator.arrowPadEnabled) {
+                    Picker("Snake Pit turns", selection: Binding(
+                        get: { coordinator.usesArrows(assistive: voiceOver || switchControl) },
+                        set: { coordinator.arrowPadEnabled = $0 }
+                    )) {
                         Text("Swipe").tag(false)
                         Text("Arrows").tag(true)
                     }

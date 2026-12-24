@@ -168,9 +168,15 @@ final class ControllerCoordinator {
     }
     var usesMotionSteering: Bool { motionControlEnabled && canUseMotionSteering }
     var touchGestureGeneration: Int { input.touchGestureGeneration }
+    private var arrowPreference: Bool?
+
+    func usesArrows(assistive: Bool) -> Bool { arrowPreference ?? assistive }
+
     var arrowPadEnabled: Bool {
-        didSet {
-            guard oldValue != arrowPadEnabled else { return }
+        get { usesArrows(assistive: false) }
+        set {
+            guard arrowPreference != newValue else { return }
+            arrowPreference = newValue
             defaults.set(arrowPadEnabled, forKey: "partybox.arrowPadEnabled")
             if controllerScreen?.components.contains(where: { if case .directionPad = $0 { true } else { false } }) == true {
                 resetTouchGestures()
@@ -255,7 +261,7 @@ final class ControllerCoordinator {
         Self.resetLegacyMotionCalibration(in: defaults)
         Self.migrateMotionCalibrationProjection(in: defaults)
         motionControlEnabled = defaults.bool(forKey: "partybox.motionControlEnabled")
-        arrowPadEnabled = defaults.bool(forKey: "partybox.arrowPadEnabled")
+        arrowPreference = defaults.object(forKey: "partybox.arrowPadEnabled") as? Bool
         swipeControlsEnabled = defaults.bool(forKey: "partybox.swipeControlsEnabled")
         deviceEffectsEnabled = defaults.object(forKey: "partybox.deviceEffectsEnabled") as? Bool ?? true
         controlTicksEnabled = defaults.object(forKey: "partybox.controlTicksEnabled") as? Bool ?? true
@@ -832,7 +838,7 @@ final class ControllerCoordinator {
         presentation.roster = players
         // Fixtures fully determine the touch style so scenarios never leak into each other.
         swipeControlsEnabled = scenario.hasSuffix("-swipe")
-        arrowPadEnabled = scenario == "snake-pit-arrows"
+        arrowPreference = scenario == "snake-pit-arrows" ? true : nil
         switch scenario {
         case "empty-picker": client.configureFixture(state: .browsing)
         case "populated-picker": client.configureFixture(state: .browsing, hosts: [host, incompatible].compactMap { $0 })
