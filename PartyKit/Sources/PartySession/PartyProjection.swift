@@ -234,7 +234,11 @@ public struct PartyProjection: Sendable {
                 $0.id == playerID && $0.kind == .human && $0.isConnected
             },
             captainStarts: canToggleReadiness && !voteCanStart,
-            readyMode: readyMode
+            readyMode: readyMode,
+            readyContext: canToggleReadiness ? readyMode.map {
+                .init(revision: flow.readinessRevision, rosterRevision: flow.roster.revision, mode: $0)
+            } : nil,
+            showsReadySummary: connectedHumanCount > 1 && canToggleReadiness
         )
     }
 

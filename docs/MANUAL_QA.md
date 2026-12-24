@@ -211,6 +211,8 @@ Stop and file a blocker if any step fails.
   the guest’s READY starts the Cup only while the captain is on START PARTY CUP. If the guest was ready
   before the captain got there, their phone says the captain can start, and the captain’s SELECT starts it.
   Check that Free Play shows the count alone and Cup shows the required count separately.
+  Cancel immediately after READY and confirm both screens update. Check that the count disappears
+  on the Cup and History menu entries, incomplete lineups, saving results and the final Cup screen.
 - [ ] **NAV-08 — Captain handoff:** With updated phones and host, disconnect the captain while the
   next guest taps READY or CANCEL READY. Neither tap starts Free Play. The newly promoted captain
   can still start with SELECT once the captain controls appear.
@@ -228,8 +230,8 @@ motion in PartyPad settings.
 | GAME-04 | Snake Pit | Arrow taps and swipe strokes both turn reliably, including an L-shaped stroke producing two turns. Trails persist; crashes, respawn ghosting, and three lives agree on TV and phones; speed visibly increases at 15, 30, and 45 seconds. |
 | GAME-05 | Last Light | Drag, swipe, or motion movement is responsive and speed-capped (no teleporting). Rain, sweepers (from 15s), and seekers (from 30s) are telegraphed before they can hit. The final winner is correct. |
 | GAME-06 | Bumper Brawl and Hot Fuse | Steer and DASH with two fingers. DASH fires on touch-down and follows the direction the phone held at that instant. Ring-outs, KO credit, bomb passing, tag-back immunity, and fuse booms are consistent on TV and phones. Solo shows drones. |
-| GAME-07 | Paint Rush, Sky Hop, and Cash Chase | Paint coverage and the percentage bar agree. FLAP feels immediate and crashes eliminate. Cash Chase awards each bill once. Check pursuit, cash loss, protected respawn, and a shared score tie at 60 seconds. Pile every car into one corner and confirm none overlap. Police that crash into each other roll back without spinning round. |
-| GAME-07a | Cash Chase camera | Drive solo, then spread eight cars across opposite corners. The city fills the screen and the camera keeps drivers below the scores, including after a capture. Resize the Mac window and verify that pointing right still drives right. |
+| GAME-07 | Paint Rush, Sky Hop, and Cash Chase | Paint coverage and the percentage bar agree. FLAP feels immediate and crashes eliminate. Cash Chase awards each bill once. Check pursuit, cash loss, protected respawn, and a shared score tie at 60 seconds. Pile cars into a corner near a bill. Check that cars clear the walls and only a driver within reach after separation earns cash. Police that crash into each other roll back without spinning round. |
+| GAME-07a | Cash Chase camera | Drive solo, then spread eight cars across opposite corners. The city fills the screen and the camera keeps drivers below the scores, including after a capture. Hide the last visible bill under the score panels and check the guide appears. Resize the Mac window and verify that pointing right still drives right. |
 | GAME-08 | Results and rematch | `NEXT MATCH` starts a clean rematch with the same roster. Scores, lives, and temporary effects do not leak from the prior round. |
 | GAME-09 | Results and menu | `GAME MENU` returns all devices to the menu. No phone remains stuck in the previous control layout. |
 | GAME-10 | No early exit | During a running match, verify the intentional lack of a quit action. Back/Menu input must not leave some devices in a different state. |
@@ -295,7 +297,8 @@ motion in PartyPad settings.
 - [ ] **CTRL-10 — Thumb stick:** With the default touch style, play Bumper Brawl, Paint Rush, Hot Fuse,
   and Cash Chase. Touching the pad does not steer until the thumb travels, and letting go stops steering
   (Bumper Brawl still glides on the ice). Reversing after a long drag responds at once. Start near each
-  edge of the pad and check that every direction still reaches full speed.
+  edge of the pad and check that every direction still reaches full speed. With Larger Text, scroll
+  the pad near the top and bottom. Reach full speed before entering the system gesture areas.
 
 ### Reconnection and lifecycle
 

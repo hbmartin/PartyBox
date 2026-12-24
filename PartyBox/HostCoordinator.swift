@@ -446,7 +446,14 @@ final class HostCoordinator: DeliveryEndpoint {
     ) {
         // Screenshot fixtures can opt out of navigation caused by stray focus or keyboard events.
         if configuration.freezeScenario { return }
-        let context = PartyNavigation.Context(
+        let now = suppliedNow ?? ContinuousClock().now
+        guard let intents = flow.apply(action, source: source, now: now, context: navigationContext) else { return }
+        wake.acceptedActivity(in: phase, at: now)
+        execute(intents)
+    }
+
+    private var navigationContext: PartyNavigation.Context {
+        PartyNavigation.Context(
             menuLayout: menuLayout,
             cupSetupSelection: cupSetupSelection,
             selectedCupGameCount: selectedCupGameIDs.count,
@@ -454,9 +461,13 @@ final class HostCoordinator: DeliveryEndpoint {
             historySelection: historySelection,
             historyRecordCount: historyRecords.count
         )
-        let now = suppliedNow ?? ContinuousClock().now
-        guard let intents = flow.apply(action, source: source, now: now, context: context) else { return }
-        wake.acceptedActivity(in: phase, at: now)
+    }
+
+    private func applyReadiness(_ ready: Bool, from playerID: PlayerID, vote: PartyControlStatus.ReadyContext?) {
+        guard !configuration.freezeScenario else { return }
+        let intents = flow.setReady(ready, for: playerID, vote: vote, context: navigationContext)
+        guard !intents.isEmpty else { return }
+        wake.acceptedActivity(in: phase, at: ContinuousClock().now)
         execute(intents)
     }
 
@@ -613,9 +624,9 @@ final class HostCoordinator: DeliveryEndpoint {
         case .lobby(let action): handleLobbyAction(action, from: playerID)
         case .menu(let action): applyMenuAction(action, source: .controller(playerID), now: nil)
         case .setReady(let ready):
-            // A guest's layout may still be on screen after a captain handoff.
-            guard playerID != captainID, readyPlayerIDs.contains(playerID) != ready else { return }
-            applyMenuAction(.select, source: .controller(playerID), now: nil)
+            applyReadiness(ready, from: playerID, vote: nil)
+        case .vote(let ready, let context):
+            applyReadiness(ready, from: playerID, vote: context)
         case .game(let envelope):
             guard let match = gameAdapter.match, participation.allowsGame(
                 envelope.gameID, schema: envelope.schemaVersion, match: match, role: role(for: playerID)

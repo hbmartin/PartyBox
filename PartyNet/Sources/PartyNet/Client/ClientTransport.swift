@@ -147,8 +147,8 @@ actor ClientTransport {
   private struct UDPWrite: Sendable {
     let sequence: UInt32
     let task: Task<Void, Never>
-    /// When the host acknowledged this datagram, if that happened before its send returned.
-    var acknowledgedAt: AnyClock<Duration>.Instant?
+    /// Acknowledgment awaiting successful completion of this write.
+    var acknowledgment: (sequence: UInt32, time: AnyClock<Duration>.Instant)?
   }
 
   private struct PendingHandshake: Sendable {
@@ -608,6 +608,7 @@ actor ClientTransport {
 #if DEBUG
       session.progress.errors &+= 1
 #endif
+      if session.usesTCPFallback { session.minimumAcknowledgmentSequence = session.sequence }
       sessions[connectionID] = session
       return
     }
@@ -619,10 +620,10 @@ actor ClientTransport {
     sessions[connectionID] = session
     eventHub.yield(.inputSent(connectionID: connectionID, transport: .udp))
     // The send can outlast its acknowledgment, and an expired one must not end fallback.
-    if let write, let acknowledgedAt = write.acknowledgedAt,
-      acknowledgedAt.duration(to: clock.now) < PartyNetConstants.udpReadyTimeout
+    if let acknowledgment = write?.acknowledgment,
+      acknowledgment.time.duration(to: clock.now) < PartyNetConstants.udpReadyTimeout
     {
-      confirmUDP(sequence: write.sequence, at: acknowledgedAt, connectionID: connectionID)
+      confirmUDP(sequence: acknowledgment.sequence, at: acknowledgment.time, connectionID: connectionID)
     }
   }
 
@@ -676,10 +677,13 @@ actor ClientTransport {
     guard distanceFromAcknowledged > 0,
       distanceFromAcknowledged < (UInt32.max / 2) + 1
     else { return }
-    if session.udpWrite?.sequence == sequence {
-      // The datagram arrived, but its send has not returned. A send that never returns blocks
-      // all later input, so finishUDPInput confirms the path only once both have happened.
-      session.udpWrite?.acknowledgedAt = clock.now
+    if let write = session.udpWrite, write.sequence == sequence || session.usesTCPFallback {
+      // Even an older probe's ACK must wait for the active writer to unblock. Keep
+      // the newest sequence so a reordered ACK can't replace a valid recovery.
+      if let pending = write.acknowledgment,
+        sequence &- pending.sequence >= (UInt32.max / 2) + 1
+      { return }
+      session.udpWrite?.acknowledgment = (sequence, clock.now)
       sessions[connectionID] = session
       return
     }

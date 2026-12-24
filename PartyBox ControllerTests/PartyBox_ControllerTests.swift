@@ -1,3 +1,4 @@
+import CoreGraphics
 import Dependencies
 import Foundation
 import PartyBoxCore
@@ -1179,6 +1180,16 @@ struct PartyBox_ControllerTests {
         _ = stick.update(to: .zero, screen: nil)
         let corner = stick.update(to: CGPoint(x: 300, y: 300), screen: nil)
         #expect(abs(corner.x - 0.707_1) < 0.001 && abs(corner.y + 0.707_1) < 0.001, "Full strength is a circle")
+    }
+
+    @Test func thumbStickUsesInsetTravelAndIgnoresEdgesAlreadyBehindTheThumb() {
+        let safe = CGRect(x: 0, y: 50, width: 320, height: 400)
+        for (start, end, expected) in [(80.0, 58.0, 1.0), (420, 442, -1), (48, 47, 1.0 / 60)] {
+            var stick = ThumbStickTracker()
+            _ = stick.update(to: CGPoint(x: 100, y: start), screen: safe)
+            let value = stick.update(to: CGPoint(x: 100, y: end), screen: safe)
+            #expect(value.y == Float(expected))
+        }
     }
 
     @Test func thumbStickReachesFullStrengthBesideTheScreenEdge() {

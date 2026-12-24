@@ -36,18 +36,38 @@ enum ChaseCity {
         parks.contains { abs(p.x - $0.x) < 80 && abs(p.y - $0.y) < 55 }
     }
 
-    // Facades measure 144 × 94. Include a 16-point vehicle radius.
+    // Plan for the widest turn. Actual contacts use the vehicle's current heading.
     static func blocked(_ p: ArcadeVector) -> Bool {
-        buildings.contains { abs(p.x - $0.x) < 88 && abs(p.y - $0.y) < 63 }
+        let radius = hypot(ChaseFootprint.length, ChaseFootprint.width) / 2
+        return buildings.contains { abs(p.x - $0.x) < 72 + radius && abs(p.y - $0.y) < 47 + radius }
     }
 
-    /// Slide along walls instead of stopping on diagonal contact.
-    static func move(_ p: ArcadeVector, by delta: ArcadeVector) -> ArcadeVector {
+    /// Project the car onto the facade axes. A turn against a wall can widen
+    /// the car even without translation, so first resolve any new penetration.
+    static func move(_ p: ArcadeVector, by delta: ArcadeVector, heading: Double) -> ArcadeVector {
+        let c = abs(cos(heading))
+        let s = abs(sin(heading))
+        let dx = 72 + (c * ChaseFootprint.length + s * ChaseFootprint.width) / 2
+        let dy = 47 + (s * ChaseFootprint.length + c * ChaseFootprint.width) / 2
         var next = p
-        next.x = min(584, max(-584, p.x + delta.x))
-        if blocked(next) { next.x = p.x }
-        next.y = min(374, max(-374, p.y + delta.y))
-        if blocked(next) { next.y = p.y }
+        for building in buildings {
+            let offset = next - building
+            guard abs(offset.x) < dx, abs(offset.y) < dy else { continue }
+            if dx - abs(offset.x) < dy - abs(offset.y) {
+                next.x = building.x + copysign(dx, offset.x)
+            } else {
+                next.y = building.y + copysign(dy, offset.y)
+            }
+        }
+        func blocked(_ point: ArcadeVector) -> Bool {
+            buildings.contains { abs(point.x - $0.x) < dx - 1e-8 && abs(point.y - $0.y) < dy - 1e-8 }
+        }
+        var proposed = next
+        proposed.x = min(584, max(-584, next.x + delta.x))
+        if !blocked(proposed) { next.x = proposed.x }
+        proposed = next
+        proposed.y = min(374, max(-374, next.y + delta.y))
+        if !blocked(proposed) { next.y = proposed.y }
         return next
     }
 
@@ -113,7 +133,7 @@ struct ChaseFootprint: Sendable, Equatable {
 
     /// Shift by `delta` as far as the walls allow.
     mutating func slide(by delta: ArcadeVector) {
-        position = ChaseCity.move(position, by: delta)
+        position = ChaseCity.move(position, by: delta, heading: heading)
     }
 }
 
@@ -224,12 +244,12 @@ struct CashChaseSimulation: ArcadeSimulation {
                 let direction = ChaseCity.steering(input.vector)
                 let desired: ArcadeVector = direction * (speed * input.magnitude)
                 drivers[i].velocity += (desired - drivers[i].velocity) * (dt * 7)
-                drivers[i].position = ChaseCity.move(drivers[i].position, by: drivers[i].velocity * dt)
+                drivers[i].body.slide(by: drivers[i].velocity * dt)
                 drivers[i].shield = max(0, drivers[i].shield - dt)
             }
             updatePolice(dt)
-            collect(&events)
             separateVehicles(before: before)
+            collect(&events)
             checkCaptures(dt, events: &events)
         }
         if Self.duration - elapsed < 1e-8 { elapsed = Self.duration }
@@ -333,11 +353,11 @@ struct CashChaseSimulation: ArcadeSimulation {
                 // Roll back from the impact, then set off again from rest.
                 police[i].stun -= dt
                 police[i].velocity = police[i].stun > 0 ? police[i].velocity * (1 - dt * 5) : .zero
-                police[i].position = ChaseCity.move(police[i].position, by: police[i].velocity * dt)
+                police[i].body.slide(by: police[i].velocity * dt)
                 continue
             }
             police[i].velocity += (police[i].aim * speed - police[i].velocity) * (dt * 5)
-            police[i].position = ChaseCity.move(police[i].position, by: police[i].velocity * dt)
+            police[i].body.slide(by: police[i].velocity * dt)
             for j in 0..<i where police[j].stun <= 0 {
                 let closing = police[i].velocity - police[j].velocity
                 guard closing.length > 170, (police[i].position - police[j].position).dot(closing) < 0,

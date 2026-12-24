@@ -12,6 +12,26 @@ protocol ArcadeRenderer: AnyObject {
     func render(_ simulation: Simulation, events: [ArcadeEvent], in scene: ArcadeScene)
 }
 
+/// Shared geometry for panel placement and pickup visibility.
+struct ArcadeScoreBar {
+    static let spacing: CGFloat = 186
+    static let height: CGFloat = 57
+    let scale: CGFloat
+    let center: CGPoint
+    let width: CGFloat
+
+    init(size: CGSize, players: Int) {
+        scale = min(size.width / 1920, size.height / 1080)
+        center = CGPoint(x: size.width / 2, y: size.height - 81 * scale)
+        width = CGFloat(players) * Self.spacing + 110
+    }
+
+    var bounds: CGRect {
+        CGRect(x: center.x - width * scale / 2, y: center.y - Self.height * scale / 2,
+               width: (width - 10) * scale, height: Self.height * scale)
+    }
+}
+
 /// Shared TV scene: HUD chrome, score rail, intro countdown and banners. Game
 /// nodes go in `gameLayer`. The owning session drives it through `onFrame`.
 @MainActor
@@ -131,14 +151,14 @@ final class ArcadeScene: SKScene {
         addChild(statusBar)
         statusBar.zPosition = 30
         let labels = players.compactMap { scoreLabels[$0.id] } + [timerLabel]
-        let total = CGFloat(players.count) * 186 + 110
+        let total = ArcadeScoreBar(size: size, players: players.count).width
         for (index, label) in labels.enumerated() {
             let timer = label === timerLabel
             let width: CGFloat = timer ? 100 : 176
-            let panel = SKShapeNode(rectOf: CGSize(width: width, height: 57), cornerRadius: 13)
+            let panel = SKShapeNode(rectOf: CGSize(width: width, height: ArcadeScoreBar.height), cornerRadius: 13)
             panel.fillColor = SKColor(white: 0.035, alpha: 0.84)
             panel.strokeColor = .clear
-            panel.position.x = CGFloat(index) * 186 + width / 2 - total / 2
+            panel.position.x = CGFloat(index) * ArcadeScoreBar.spacing + width / 2 - total / 2
             statusBar.addChild(panel)
             label.move(toParent: panel)
             label.position = .zero
@@ -151,9 +171,10 @@ final class ArcadeScene: SKScene {
     }
 
     private func layoutOverlay() {
-        let scale = min(size.width / 1920, size.height / 1080)
+        let bar = ArcadeScoreBar(size: size, players: players.count)
+        let scale = bar.scale
         statusBar.setScale(scale)
-        statusBar.position = CGPoint(x: size.width / 2, y: size.height - 81 * scale)
+        statusBar.position = bar.center
         introLabel.position = CGPoint(x: size.width / 2, y: size.height / 2)
         introLabel.fontSize = 180 * scale
         bannerLabel.position = CGPoint(x: size.width / 2, y: size.height * 0.6)

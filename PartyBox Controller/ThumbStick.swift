@@ -68,7 +68,7 @@ struct ThumbStickTracker: Equatable {
     private static func reach(from start: CGPoint, dx: CGFloat, dy: CGFloat, within screen: CGRect?) -> CGFloat {
         guard let screen else { return radius }
         func travel(room: CGFloat, slope: CGFloat) -> CGFloat {
-            guard slope != 0 else { return radius }
+            guard room > 0, slope != 0 else { return radius }
             return (room - min(edgeMargin, room / 2)) / abs(slope)
         }
         let horizontal = travel(room: dx < 0 ? start.x - screen.minX : screen.maxX - start.x, slope: dx)

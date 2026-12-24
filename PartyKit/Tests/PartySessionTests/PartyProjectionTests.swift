@@ -169,7 +169,22 @@ import Testing
     func snapshot(selection: Int = 3) -> PartyProjection {
         PartyProjection(flow: flow, series: series, games: games, cupSetupSelection: selection)
     }
-    #expect(snapshot().readyStatus.isEmpty)
+    func checkHidden() {
+        #expect(snapshot().readyStatus.isEmpty)
+        for id in [PlayerID(0), PlayerID(1)] {
+            let status = snapshot().controlStatus(for: id)
+            #expect(!status.showsReadySummary)
+            #expect(status.readyContext == nil)
+        }
+    }
+    checkHidden()
+    flow.phase = .gameMenu
+    for entry in [games.count, games.count + 1] {
+        flow.menuSelection = entry
+        checkHidden()
+    }
+    flow.menuSelection = 0
+    flow.phase = .cupSetup
     for game in games { series.toggle(game) }
     func status(_ guest: UInt8, ready: Set<PlayerID>) -> PartyControlStatus {
         flow.readyPlayerIDs = ready
@@ -179,7 +194,10 @@ import Testing
     }
     // The captain and one guest are two of the three votes needed, so another vote starts the Cup.
     let waiting = status(1, ready: [PlayerID(1)])
-    #expect(waiting.selectCommand == .setReady(false))
+    #expect(waiting.showsReadySummary)
+    #expect(waiting.selectCommand == .vote(false, context: .init(
+        revision: flow.readinessRevision, rosterRevision: 1, mode: .cup
+    )))
     #expect(snapshot().readyStatus == "2 READY  •  3 REQUIRED")
     #expect(waiting.isReady && waiting.readyCount < waiting.requiredReadyCount)
     #expect(!waiting.captainStarts)
@@ -192,7 +210,9 @@ import Testing
     // The remaining guest can still start the Cup by voting.
     let undecided = status(3, ready: majority)
     #expect(undecided.canToggleReady && !undecided.captainStarts)
-    #expect(undecided.selectCommand == .setReady(true))
+    #expect(undecided.selectCommand == .vote(true, context: .init(
+        revision: flow.readinessRevision, rosterRevision: 1, mode: .cup
+    )))
     flow.phase = .gameMenu
     flow.readyPlayerIDs.insert(PlayerID(3))
     #expect(snapshot().readyStatus == "4 READY  •  CAPTAIN CAN START NOW")

@@ -2939,6 +2939,12 @@ struct PartyBoxTests {
                 #expect(coordinator.readyCount == coordinator.requiredReadyCount)
                 #expect(coordinator.phase == .gameMenu)
 
+                let cancel = try PartyBoxWireCodec.encode(coordinator.controlStatusForTesting(guestID).selectCommand)
+                try #require(await guest.sendApplication(cancel))
+                try await waitUntil { coordinator.readyPlayerIDs.isEmpty }
+                try #require(await guest.sendApplication(ready))
+                try await waitUntil { coordinator.readyPlayerIDs == [guestID] }
+
                 coordinator.perform(.down)
                 #expect(coordinator.readyPlayerIDs.isEmpty)
                 coordinator.perform(.select)
@@ -2964,7 +2970,10 @@ struct PartyBoxTests {
                 try await waitUntil { coordinator.connectedHumanCount == 2 }
                 coordinator.perform(.select)
                 let stale = coordinator.controlStatusForTesting(guestID).selectCommand
-                try #require(stale == .setReady(true))
+                guard case .vote(true, _) = stale else {
+                    Issue.record("Expected contextual READY")
+                    return
+                }
                 await captain.interruptForTesting()
                 try await waitUntil { coordinator.captainID == guestID }
                 // Ordered TCP delivery makes the direction a barrier for both stale commands.

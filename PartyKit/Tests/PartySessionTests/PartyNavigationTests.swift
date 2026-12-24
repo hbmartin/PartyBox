@@ -136,6 +136,24 @@ func guestVotesNeverStartFreePlay(humans: Int, phase: HostPhase) {
     #expect(start == [.startSelectedGame])
 }
 
+@Test func delayedCupVoteRetainsItsIntentAndCanBeCancelledImmediately() {
+    var flow = navigation(.cupSetup, humans: 2)
+    let guest = PlayerID(1)
+    let vote = PartyControlStatus.ReadyContext(
+        revision: flow.readinessRevision, rosterRevision: flow.roster.revision, mode: .cupSelection
+    )
+    #expect(flow.setReady(true, for: guest, vote: vote, context: context) == [.requestLayout])
+    #expect(flow.setReady(true, for: guest, vote: vote, context: context).isEmpty)
+    #expect(flow.setReady(false, for: guest, vote: vote, context: context) == [.requestLayout])
+    #expect(flow.readyCount == 1)
+    flow.clearReadiness()
+    #expect(flow.setReady(true, for: guest, vote: vote, context: context).isEmpty)
+    let current = PartyControlStatus.ReadyContext(
+        revision: flow.readinessRevision, rosterRevision: flow.roster.revision, mode: .cup
+    )
+    #expect(flow.setReady(true, for: guest, vote: current, context: context) == [.requestLayout, .startCup])
+}
+
 @Test func cupVotesWaitForTheCaptainToFinishChoosing() {
     let now = ContinuousClock().now
     let choosing = navigationContext(cupSetupSelection: 1)

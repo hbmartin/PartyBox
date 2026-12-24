@@ -15,8 +15,8 @@ struct CashChaseTests {
         camera.update(points: [.zero], size: size, delta: 0)
         let close = camera.zoom
         #expect(close > 2)
-        #expect(camera.cashGuide(bills: [.zero], size: size) == nil)
-        #expect(camera.cashGuide(bills: [.init(x: 540, y: 330)], size: size) != nil)
+        #expect(camera.cashGuide(bills: [.zero], size: size, players: 1) == nil)
+        #expect(camera.cashGuide(bills: [.init(x: 540, y: 330)], size: size, players: 1) != nil)
         let corners = [-584.0, 584].flatMap { x in
             [-374.0, 374].map { ChaseCity.screen(.init(x: x, y: $0)) }
         }
@@ -37,16 +37,52 @@ struct CashChaseTests {
             let actual = ChaseCity.screen(ChaseCity.steering(input)).normalized()
             #expect(actual.distance(to: input) < 0.00001)
         }
-        let wall = ChaseCity.buildings[0] - ArcadeVector(x: 88, y: 0)
-        #expect(ChaseCity.move(wall, by: .init(x: 4, y: 5)) == wall + ArcadeVector(x: 0, y: 5))
+        let wall = ChaseCity.buildings[0] - ArcadeVector(x: 95.5, y: 0)
+        #expect(ChaseCity.move(wall, by: .init(x: 4, y: 5), heading: 0) == wall + ArcadeVector(x: 0, y: 5))
+    }
+
+    @Test func turningAtAWallClearsTheFrontCorner() {
+        let building = ChaseCity.buildings[0]
+        let position = building - ArcadeVector(x: 89, y: 0)
+        let turned = ChaseCity.move(position, by: .zero, heading: .pi / 4)
+        #expect(building.x - turned.x >= 72 + 40.5 / sqrt(2.0) - 1e-8)
+    }
+
+    @Test func aBillBehindTheScoreBarStillNeedsAGuide() {
+        let game = CashChaseSimulation(players: [ids[0]], seed: 3)
+        let size = CGSize(width: 1920, height: 1080)
+        let point = game.bills[0] - ArcadeVector(angle: .pi / 2 - ChaseCity.angle, length: 499 / 2.35 / ChaseCity.tilt)
+        var camera = ChaseCamera()
+        camera.update(points: [ChaseCity.screen(point)], size: size, delta: 0)
+        for players in 1...8 {
+            #expect(camera.cashGuide(bills: [game.bills[0]], size: size, players: players) != nil)
+            #expect(camera.cashGuide(bills: [game.bills[0], point], size: size, players: players) == nil)
+        }
+    }
+
+    @Test func collisionCorrectionPrecedesPickup() {
+        var game = CashChaseSimulation(players: ids, seed: 7)
+        let bill = game.bills[0]
+        var inputs: [PlayerID: ArcadeInput] = [:]
+        for i in ids.indices {
+            let sign = i == 0 ? -1.0 : 1.0
+            game.drivers[i].position = bill + ArcadeVector(x: 32, y: sign * 17.1)
+            game.drivers[i].velocity = ArcadeVector(x: -120, y: 0)
+            let aim = ChaseCity.screen(.init(x: 0, y: -sign)).normalized()
+            inputs[ids[i]] = ArcadeInput(axisX: aim.x, axisY: aim.y)
+        }
+        _ = game.step(deltaTime: 1.0 / 60, inputs: inputs)
+        #expect(game.drivers.allSatisfy { $0.position.distance(to: bill) > 35 })
+        #expect(game.bills.contains(bill))
     }
 
     @Test func simultaneousPickupPaysOnceAndIsReplacedAwayFromDrivers() {
         var game = CashChaseSimulation(players: ids, seed: 7)
         let bill = game.bills[0]
         let count = game.bills.count
-        game.drivers[0].position = bill
-        game.drivers[1].position = bill
+        // A true tie at two legal positions after separation.
+        game.drivers[0].position = bill - ArcadeVector(x: 0, y: 20)
+        game.drivers[1].position = bill + ArcadeVector(x: 0, y: 20)
         let events = game.step(deltaTime: 0.01, inputs: [:])
         #expect(events.count == 1)
         #expect(game.drivers.map(\.cash) == [100, 0])
