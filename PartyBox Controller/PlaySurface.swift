@@ -118,10 +118,6 @@ struct PlaySurfaceInterpreter {
             return phase == .began ? press(button) : nil
         case .stick(let axis, let button):
             if motion { return phase == .began ? press(button) : nil }
-            if phase == .began, let owner = steeringFinger, edgeContacts[owner] == nil {
-                dashedDuringStroke = button != nil
-                return press(button)
-            }
             return steer(axis, button: button, finger: finger, phase: phase, point: point, bounds: bounds,
                          area: safeArea ?? bounds, current: current)
         case .place(let axis):
@@ -145,14 +141,20 @@ struct PlaySurfaceInterpreter {
         // landing independent until a deliberate drag identifies the owner.
         var landing: CGPoint?
         if phase == .began {
-            if !bounds.insetBy(dx: 10, dy: 10).contains(point) {
+            let atBezel = !bounds.insetBy(dx: 10, dy: 10).contains(point)
+            // Only an interior drag may displace a short outward push.
+            if let owner = steeringFinger, edgeContacts[owner] == nil || atBezel {
+                dashedDuringStroke = button != nil
+                return press(button)
+            }
+            if atBezel {
                 if edgeContacts.isEmpty { dashedDuringStroke = false }
                 edgeContacts[finger] = point
                 return nil
             }
             // A short outward drag can reach full speed without proving this
             // is the player's thumb. Let an interior touch take precedence.
-            if let owner = steeringFinger, edgeContacts[owner] != nil, button == nil || possibleDash != nil {
+            if button == nil || possibleDash != nil {
                 steeringFinger = nil
                 stick.end()
             }
@@ -205,14 +207,12 @@ struct PlaySurfaceInterpreter {
             let reachedEdge = !trackpad && atEdge(point) && !atEdge(origin)
             if distance >= ThumbStickTracker.minimumTravel {
                 edgeContacts.removeAll()
-            } else if !reachedEdge && steeringFinger != finger {
-                return nil
+            } else if steeringFinger == nil {
+                guard reachedEdge else { return nil }
+                // Discard other pending grips just as we do for a longer drag.
+                edgeContacts = [finger: origin]
             }
-            if steeringFinger != finger {
-                stick.end()
-                steeringFinger = nil
-                landing = origin
-            }
+            if steeringFinger == nil { landing = origin }
         }
 
         if let landing {

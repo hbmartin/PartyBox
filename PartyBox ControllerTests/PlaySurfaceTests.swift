@@ -180,6 +180,19 @@ struct PlaySurfaceTests {
         #expect(send(&input, 1, .ended, 0) == nil)
     }
 
+    @Test func shortOutwardPushIgnoresExistingGripAndAcceptsNewBezelDash() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 4)
+        _ = send(&input, 2, .began, 397)
+        #expect(send(&input, 1, .moved, 0) == .axes(-1, 0))
+        #expect(send(&input, 2, .moved, 400) == nil)
+        #expect(send(&input, 2, .ended, 400) == nil)
+        #expect(send(&input, 3, .began, 397) == .press("dash"))
+        #expect(send(&input, 3, .moved, 400) == nil)
+        #expect(send(&input, 3, .ended, 400) == nil)
+        #expect(send(&input, 1, .moved, 0) == .axes(-1, 0))
+    }
+
     @Test func shortOutwardDragCanReachFullStrength() {
         var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
         _ = send(&input, 1, .began, 5)
