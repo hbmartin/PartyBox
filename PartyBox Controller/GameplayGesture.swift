@@ -116,6 +116,7 @@ private extension UIView {
 }
 
 struct PlayTouchSurface: UIViewRepresentable {
+    let mode: PlayMode
     let handle: (Int, GameplayTouchSurface.Phase, CGPoint, CGRect, CGRect, TimeInterval) -> Void
 
     func makeUIView(context: Context) -> TouchView {
@@ -128,9 +129,11 @@ struct PlayTouchSurface: UIViewRepresentable {
 
     func updateUIView(_ view: TouchView, context: Context) {
         view.handle = handle
+        view.releasesBefore = mode.releasesBefore
     }
 
     final class TouchView: UIView {
+        var releasesBefore: (Int, Int) -> Bool = (>)
         var handle: ((Int, GameplayTouchSurface.Phase, CGPoint, CGRect, CGRect, TimeInterval) -> Void)?
 
         private var landingOrder: [Int] = []
@@ -138,11 +141,9 @@ struct PlayTouchSurface: UIViewRepresentable {
         private func report(_ touches: Set<UITouch>, phase: GameplayTouchSurface.Phase) {
             let ordered = touches.sorted { first, second in
                 if phase == .ended {
-                    // Resolve the later tap before its supporting thumb when
-                    // UIKit reports both lifts in the same unordered set.
                     let a = landingOrder.firstIndex(of: Int(bitPattern: ObjectIdentifier(first))) ?? -1
                     let b = landingOrder.firstIndex(of: Int(bitPattern: ObjectIdentifier(second))) ?? -1
-                    return a > b
+                    return releasesBefore(a, b)
                 }
                 return first.timestamp < second.timestamp
             }

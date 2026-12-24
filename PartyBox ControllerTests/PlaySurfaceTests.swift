@@ -304,10 +304,11 @@ struct PlaySurfaceTests {
         #expect(send(&input, 1, .moved, 5) == .axes(0, 0))
     }
 
-    @Test func shortChevronFlickLeavingTargetFollowsTravel() {
+    @Test(arguments: [0.05, 0.2])
+    func shortChevronFlickLeavingTargetFollowsTravel(duration: Double) {
         var input = PlaySurfaceInterpreter(mode: .swipe(pad), trackpad: false, motion: false)
         _ = send(&input, 1, .began, 200, 340)
-        #expect(send(&input, 1, .ended, 200, 349) == .turn("pad", "down"))
+        #expect(send(&input, 1, .ended, 200, 349, at: duration) == .turn("pad", "down"))
     }
 
     @Test(arguments: [0.1, 0.5])
@@ -413,7 +414,48 @@ struct PlaySurfaceTests {
         var input = PlaySurfaceInterpreter(mode: .swipe(pad), trackpad: false, motion: false)
         _ = send(&input, 1, .began, 200, 340)
         #expect(send(&input, 1, .moved, 200, 348, at: 0.05) == nil)
-        #expect(send(&input, 1, .ended, 200, 349, at: 0.2) == .turn("pad", "up"))
+        #expect(send(&input, 1, .ended, 200, 348, at: 0.2) == .turn("pad", "up"))
+    }
+
+    @Test func slidingAlongGlassDoesNotClaimSteering() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 1)
+        #expect(send(&input, 1, .moved, 0, 126) == nil)
+        #expect(send(&input, 2, .began) == .axes(0, 0))
+        #expect(send(&input, 2, .moved, 160) == .axes(1, 0))
+    }
+
+    @Test func buttonlessTapJitterStillRestoresHeldPush() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, nil), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 5)
+        _ = send(&input, 1, .moved, 0)
+        _ = send(&input, 2, .began)
+        #expect(send(&input, 2, .moved, 100.5) == nil)
+        #expect(send(&input, 2, .ended, 100.5) == .axes(-1, 0))
+    }
+
+    @Test func freshBezelTapStopsSwipeWithRegripStillDown() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: true, motion: false)
+        _ = send(&input, 1, .began, 5)
+        _ = send(&input, 2, .began)
+        _ = send(&input, 3, .began, 396)
+        #expect(send(&input, 2, .moved, 160) == .axes(1, 0))
+        #expect(send(&input, 2, .ended, 160) == nil)
+        _ = send(&input, 4, .began, 4, at: 0.4)
+        #expect(send(&input, 4, .ended, 4, at: 0.5) == .axes(0, 0))
+        #expect(send(&input, 3, .ended, 396, at: 0.6) == nil)
+    }
+
+    @Test func simultaneousChevronReleasesKeepLastTurnAndStickReleasesDashFirst() {
+        let mode = PlayMode.swipe(pad)
+        var input = PlaySurfaceInterpreter(mode: mode, trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 200, 320)
+        _ = send(&input, 2, .began, 290, 400)
+        let turns = [2, 1].sorted(by: mode.releasesBefore).map { id in
+            id == 1 ? send(&input, id, .ended, 200, 320) : send(&input, id, .ended, 290, 400)
+        }
+        #expect(turns == [.turn("pad", "up"), .turn("pad", "right")])
+        #expect([1, 2].sorted(by: PlayMode.stick(stick, dash).releasesBefore) == [2, 1])
     }
 
     @Test func diagonalPushUsesTotalTravelNearGlass() {
