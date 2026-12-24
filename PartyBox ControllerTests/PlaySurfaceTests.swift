@@ -365,6 +365,15 @@ struct PlaySurfaceTests {
         #expect(send(&input, 1, .ended, 0) == .axes(0, 0))
     }
 
+    @Test func extendingPushNeverDashesForHeldThumb() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 8)
+        _ = send(&input, 2, .began)
+        _ = send(&input, 1, .moved, 0, at: 0.1)
+        #expect(send(&input, 1, .moved, 68, at: 0.5) == .axes(1, 0))
+        #expect(send(&input, 2, .ended, at: 0.6) == nil)
+    }
+
     @Test func pendingDashSurvivesShortPushBecomingFullStroke() {
         var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
         _ = send(&input, 1, .began, 8)

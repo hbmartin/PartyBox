@@ -90,6 +90,10 @@ struct PlaySurfaceInterpreter {
         let landed: Double
         var pressed: Bool
         var precededPush = false
+
+        func hasPendingDash(at timestamp: Double) -> Bool {
+            !pressed && timestamp - landed <= PlaySurfaceInterpreter.tapDuration
+        }
     }
 
     private var edgeContacts: [Int: EdgeContact] = [:]
@@ -226,7 +230,7 @@ struct PlaySurfaceInterpreter {
                                   area: area, current: current, physicalBounds: bounds)
             }
             if phase == .ended, !moved, !thumb.pressed {
-                if thumb.precededPush && timestamp - thumb.landed > Self.tapDuration { return nil }
+                if !trackpad && !thumb.hasPendingDash(at: timestamp) { return nil }
                 // A resting bezel contact alone doesn't turn a Swipe stop into DASH.
                 return trackpad ? .axes(0, 0) : dash(button)
             }
@@ -258,7 +262,7 @@ struct PlaySurfaceInterpreter {
                     return nil
                 }
                 if distance >= Self.dragThreshold {
-                    let pendingDash = interior?.pressed == false
+                    let pendingDash = interior?.hasPendingDash(at: timestamp) == true
                     edgeContacts = edgeContacts.filter { $0.key != finger && $0.value.canTap }
                     interior = nil
                     if pendingDash {
@@ -289,7 +293,7 @@ struct PlaySurfaceInterpreter {
                         ? SwipeGestureInterpreter.turnThreshold : SwipeGestureInterpreter.headingThreshold
                     guard distance >= takeover else { return nil }
                 }
-                let pendingDash = !short && interior?.pressed == false && button != nil
+                let pendingDash = !short && interior?.hasPendingDash(at: timestamp) == true && button != nil
                 startStroke(axis, finger: finger, origin: origin, area: area, bounds: bounds,
                             current: current, provisional: short)
                 let aim = updateAxis(axis, finger: finger, phase: .moved, point: point,
