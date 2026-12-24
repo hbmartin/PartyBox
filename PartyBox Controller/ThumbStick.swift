@@ -34,6 +34,8 @@ struct ThumbStickTracker: Equatable {
     static let minimumTravel: CGFloat = 10
     /// Touch coordinates can stop just short of the window's outer boundary.
     static let physicalMargin: CGFloat = 0.5
+    /// Reject tiny rolls at the glass edge, even where less travel is available.
+    static let minimumPhysicalTravel: CGFloat = 3.5
 
     private(set) var center: CGPoint?
     private(set) var thumb: CGPoint?
@@ -83,7 +85,7 @@ struct ThumbStickTracker: Equatable {
         guard let physicalBounds else { return comfortable }
         func limit(_ room: CGFloat, _ slope: CGFloat) -> CGFloat {
             guard room > 0, slope != 0 else { return radius }
-            return max(room / 2, room - physicalMargin) / abs(slope)
+            return max(minimumPhysicalTravel, room - physicalMargin) / abs(slope)
         }
         return min(comfortable,
                    limit(dx < 0 ? start.x - physicalBounds.minX : physicalBounds.maxX - start.x, dx),

@@ -289,6 +289,10 @@ struct PlayControllerView: View {
 #if DEBUG
             if coordinator.configuration.isUITesting, x != 0 || y != 0 { observedSteering = true }
 #endif
+        case .steerAndPress(let horizontal, let vertical, let id):
+            // gamePress snapshots the current axes for DASH.
+            deliver(.axes(horizontal, vertical))
+            deliver(.press(id))
         case .press(let id):
             let action = coordinator.gamePress(id: id, gameID: gameID)
             pressCount += 1

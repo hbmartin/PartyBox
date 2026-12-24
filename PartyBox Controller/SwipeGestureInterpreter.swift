@@ -19,14 +19,16 @@ enum SwipeGestureInterpreter {
         private(set) var anchor: CGPoint?
         private(set) var lastDirection: String?
 
-        mutating func update(to location: CGPoint) -> String? {
+        mutating func update(
+            to location: CGPoint, threshold: CGFloat = SwipeGestureInterpreter.turnThreshold
+        ) -> String? {
             guard let start = anchor else {
                 anchor = location
                 return nil
             }
             let dx = location.x - start.x
             let dy = start.y - location.y
-            guard max(abs(dx), abs(dy)) >= SwipeGestureInterpreter.turnThreshold else { return nil }
+            guard max(abs(dx), abs(dy)) >= threshold else { return nil }
             let direction = abs(dx) > abs(dy) ? (dx > 0 ? "right" : "left") : (dy > 0 ? "up" : "down")
             anchor = location
             guard direction != lastDirection else { return nil }
