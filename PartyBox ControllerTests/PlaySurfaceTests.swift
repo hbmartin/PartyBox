@@ -125,6 +125,19 @@ struct PlaySurfaceTests {
         }
     }
 
+    @Test func standaloneBezelTapStopsSwipeButDashDoesNot() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: true, motion: false)
+        _ = send(&input, 1, .began)
+        _ = send(&input, 1, .moved, 160)
+        _ = send(&input, 1, .ended)
+        _ = send(&input, 2, .began, 4)
+        _ = send(&input, 3, .began)
+        #expect(send(&input, 3, .ended) == .press("dash"))
+        #expect(send(&input, 2, .ended, 4) == nil)
+        _ = send(&input, 4, .began, 4)
+        #expect(send(&input, 4, .ended, 4) == .axes(0, 0))
+    }
+
     @Test func restingEdgeThumbKeepsSteeringThroughDash() {
         for trackpad in [false, true] {
             var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: trackpad, motion: false)

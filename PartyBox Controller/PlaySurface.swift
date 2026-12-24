@@ -146,6 +146,7 @@ struct PlaySurfaceInterpreter {
         var landing: CGPoint?
         if phase == .began {
             if !bounds.insetBy(dx: 10, dy: 10).contains(point) {
+                if edgeContacts.isEmpty { dashedDuringStroke = false }
                 edgeContacts[finger] = point
                 return nil
             }
@@ -183,6 +184,10 @@ struct PlaySurfaceInterpreter {
         } else if let origin = edgeContacts[finger] {
             guard phase == .moved else {
                 edgeContacts[finger] = nil
+                if trackpad, phase == .ended, edgeContacts.isEmpty, possibleDash == nil,
+                   !dashedDuringStroke, hypot(point.x - origin.x, point.y - origin.y) < SwipeGestureInterpreter.headingThreshold {
+                    return .axes(0, 0)
+                }
                 guard steeringFinger == finger else { return nil }
                 return updateAxis(axis, finger: finger, phase: phase, point: point,
                                   area: area, current: current, physicalBounds: bounds)
