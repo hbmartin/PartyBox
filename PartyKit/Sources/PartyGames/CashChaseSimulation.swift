@@ -83,8 +83,30 @@ enum ChaseCity {
             consider(forward.perpendicular, limit: across)
             next += correction
         }
+
+        // A shove can cross a corner even when both endpoints are clear. Clip
+        // the path to each projected interval. Contact blocks travel only if
+        // all four projections overlap at the same time during the move.
         func blocked(_ point: ArcadeVector) -> Bool {
-            buildings.contains { overlaps(point - $0) }
+            let travel = point - next
+            return buildings.contains { building in
+                let offset = next - building
+                guard abs(offset.x) < dx + abs(travel.x), abs(offset.y) < dy + abs(travel.y) else { return false }
+                var entry = 0.0
+                var exit = 1.0
+                func clip(_ start: Double, _ change: Double, _ limit: Double) -> Bool {
+                    let extent = limit - 1e-8
+                    guard change != 0 else { return abs(start) < extent }
+                    let a = (-extent - start) / change
+                    let b = (extent - start) / change
+                    entry = max(entry, min(a, b))
+                    exit = min(exit, max(a, b))
+                    return entry < exit
+                }
+                return clip(offset.x, travel.x, dx) && clip(offset.y, travel.y, dy)
+                    && clip(offset.dot(forward), travel.dot(forward), along)
+                    && clip(offset.dot(forward.perpendicular), travel.dot(forward.perpendicular), across)
+            }
         }
         let target = ArcadeVector(
             x: min(584, max(-584, next.x + delta.x)),

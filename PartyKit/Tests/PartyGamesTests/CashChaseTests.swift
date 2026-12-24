@@ -53,6 +53,17 @@ struct CashChaseTests {
         }
     }
 
+    @Test func diagonalShoveCannotCutAcrossAFacadeCorner() {
+        let building = ChaseCity.buildings[0]
+        let start = building + ArcadeVector(x: 96, y: 62)
+        // The destination clears the top, but halfway there the car is inside both faces.
+        let result = ChaseCity.move(start, by: .init(x: -2, y: 4), heading: 0)
+        #expect(result == start + ArcadeVector(x: 0, y: 4))
+        // A tangent that just grazes the same corner can continue diagonally.
+        let tangent = ArcadeVector(x: -1, y: 4)
+        #expect(ChaseCity.move(start, by: tangent, heading: 0) == start + tangent)
+    }
+
     @Test func turningAtAWallClearsTheFrontCorner() {
         let building = ChaseCity.buildings[0]
         let position = building - ArcadeVector(x: 89, y: 0)
