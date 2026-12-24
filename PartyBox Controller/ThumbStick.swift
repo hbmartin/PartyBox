@@ -32,6 +32,8 @@ struct ThumbStickTracker: Equatable {
     static let edgeMargin: CGFloat = 8
     /// Keep a usable stroke when starting near or beyond a safe-area boundary.
     static let minimumTravel: CGFloat = 10
+    /// Touch coordinates can stop just short of the window's outer boundary.
+    static let physicalMargin: CGFloat = 0.5
 
     private(set) var center: CGPoint?
     private(set) var thumb: CGPoint?
@@ -41,7 +43,7 @@ struct ThumbStickTracker: Equatable {
     /// `screen` is the space the thumb can travel in, in the same coordinates as
     /// `location`; `nil` means unlimited. It only shortens the travel, so the
     /// stick always points the way the thumb went.
-    mutating func update(to location: CGPoint, screen: CGRect?) -> (x: Float, y: Float) {
+    mutating func update(to location: CGPoint, screen: CGRect?, physicalBounds: CGRect? = nil) -> (x: Float, y: Float) {
         thumb = location
         guard let start = center else {
             center = location
@@ -55,7 +57,7 @@ struct ThumbStickTracker: Equatable {
             let scale = Self.radius / distance
             center = CGPoint(x: location.x - dx * scale, y: location.y - dy * scale)
         }
-        let reach = Self.reach(from: start, dx: dx / distance, dy: dy / distance, within: screen)
+        let reach = Self.reach(from: start, dx: dx / distance, dy: dy / distance, within: screen, physicalBounds: physicalBounds)
         let fullTravel = max(reach, distance)
         return (Float(dx / fullTravel), Float((start.y - location.y) / fullTravel))
     }
@@ -66,7 +68,8 @@ struct ThumbStickTracker: Equatable {
     }
 
     /// Travel to full strength along a unit direction.
-    private static func reach(from start: CGPoint, dx: CGFloat, dy: CGFloat, within screen: CGRect?) -> CGFloat {
+    private static func reach(from start: CGPoint, dx: CGFloat, dy: CGFloat,
+                              within screen: CGRect?, physicalBounds: CGRect?) -> CGFloat {
         guard let screen else { return radius }
         func travel(room: CGFloat, slope: CGFloat) -> CGFloat {
             guard slope != 0 else { return radius }
@@ -74,6 +77,16 @@ struct ThumbStickTracker: Equatable {
         }
         let horizontal = travel(room: dx < 0 ? start.x - screen.minX : screen.maxX - start.x, slope: dx)
         let vertical = travel(room: dy < 0 ? start.y - screen.minY : screen.maxY - start.y, slope: dy)
-        return min(radius, horizontal, vertical)
+        let comfortable = min(radius, horizontal, vertical)
+        // Only the physical edge can shorten the minimum stroke. Safe-area
+        // insets still allow travel beyond the guide without a sensitivity jump.
+        guard let physicalBounds else { return comfortable }
+        func limit(_ room: CGFloat, _ slope: CGFloat) -> CGFloat {
+            guard room > 0, slope != 0 else { return radius }
+            return max(room / 2, room - physicalMargin) / abs(slope)
+        }
+        return min(comfortable,
+                   limit(dx < 0 ? start.x - physicalBounds.minX : physicalBounds.maxX - start.x, dx),
+                   limit(dy < 0 ? start.y - physicalBounds.minY : physicalBounds.maxY - start.y, dy))
     }
 }

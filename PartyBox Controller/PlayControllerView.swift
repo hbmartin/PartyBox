@@ -165,21 +165,17 @@ struct PlayControllerView: View {
         case .tap(let button):
             actionLabel(button, large: true).position(center)
         case .swipe(let component):
-            VStack(spacing: 8) {
-                turnButton(component, "up", key: .upArrow)
-                HStack(spacing: 18) {
-                    turnButton(component, "left", key: .leftArrow)
-                    Image(systemName: direction.map { "arrow." + $0 } ?? "hand.draw")
-                        .font(.system(size: 80, weight: .black))
-                        .frame(width: 100, height: 100)
-                        .shadow(color: accent.opacity(0.4), radius: 24)
-                        .accessibilityHidden(true)
-                    turnButton(component, "right", key: .rightArrow)
+            ZStack {
+                Image(systemName: direction.map { "arrow." + $0 } ?? "hand.draw")
+                    .font(.system(size: 80, weight: .black))
+                    .shadow(color: accent.opacity(0.4), radius: 24)
+                    .accessibilityHidden(true)
+                ForEach(TurnTarget.allCases, id: \.self) { target in
+                    turnButton(component, target)
+                        .position(target.center(in: CGRect(origin: .zero, size: size)))
                 }
-                turnButton(component, "down", key: .downArrow)
             }
             .foregroundStyle(accent)
-            .position(center)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(component.id + ".swipe")
             .accessibilityValue(direction ?? "")
@@ -219,15 +215,22 @@ struct PlayControllerView: View {
         }
     }
 
-    private func turnButton(_ pad: DirectionPadComponent, _ turn: String, key: KeyEquivalent) -> some View {
-        Button {
+    private func turnButton(_ pad: DirectionPadComponent, _ target: TurnTarget) -> some View {
+        let turn = target.rawValue
+        let key: KeyEquivalent = switch target {
+        case .up: .upArrow
+        case .down: .downArrow
+        case .left: .leftArrow
+        case .right: .rightArrow
+        }
+        return Button {
             guard !showingSettings else { return }
             coordinator.controlEdges([.direction])
             deliver(.turn(pad.id, turn))
         } label: {
             Image(systemName: "chevron." + turn)
                 .font(.title2.bold())
-                .frame(width: 44, height: 44)
+                .frame(width: TurnTarget.size, height: TurnTarget.size)
         }
         .buttonStyle(.plain)
         .keyboardShortcut(key, modifiers: [])

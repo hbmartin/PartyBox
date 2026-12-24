@@ -221,6 +221,10 @@ private struct ConnectedControllerView: View {
             }
         }
         .onChange(of: coordinator.layout.isGame) { _, playing in
+            if playing {
+                showingHistory = false
+                showingSettings = false
+            }
             lastPlayTap = playing ? nil : .now
         }
         .task(id: lastPlayTap) {
@@ -701,7 +705,7 @@ private struct AxisSurface: View {
                 }
                 .contentShape(Rectangle())
                 .overlay {
-                    GameplayTouchSurface(enabled: !coordinator.usesMotionSteering) { phase, location, screen in
+                    GameplayTouchSurface(enabled: !coordinator.usesMotionSteering) { phase, location, screen, physicalBounds in
                         switch phase {
                         case .began:
                             lastLocation = nil
@@ -712,9 +716,9 @@ private struct AxisSurface: View {
                             if behavior == .relative {
                                 _ = detector.place(x: coordinator.client.inputAxisX, y: coordinator.client.inputAxisY)
                             }
-                            updateAxes(at: location, screen: screen, width: width, height: height)
+                            updateAxes(at: location, screen: screen, physicalBounds: physicalBounds, width: width, height: height)
                         case .moved:
-                            updateAxes(at: location, screen: screen, width: width, height: height)
+                            updateAxes(at: location, screen: screen, physicalBounds: physicalBounds, width: width, height: height)
                         case .ended:
                             lastLocation = nil
                             let tapped = heading.end()
@@ -759,7 +763,7 @@ private struct AxisSurface: View {
         coordinator.setTouchAxes(axisX: 0, axisY: 0)
     }
 
-    private func updateAxes(at location: CGPoint, screen: CGRect?, width: CGFloat, height: CGFloat) {
+    private func updateAxes(at location: CGPoint, screen: CGRect?, physicalBounds: CGRect?, width: CGFloat, height: CGFloat) {
         let twoDimensional = component.binding == .twoDimensional
         switch behavior {
         case .absolute:
@@ -769,7 +773,7 @@ private struct AxisSurface: View {
             coordinator.controlEdges(detector.place(x: x, y: y))
             coordinator.setTouchAxes(axisX: x, axisY: y)
         case .thumbStick:
-            let aim = stick.update(to: location, screen: screen)
+            let aim = stick.update(to: location, screen: screen, physicalBounds: physicalBounds)
             coordinator.controlEdges(detector.steer(x: aim.x, y: aim.y, trackpad: false))
             coordinator.setTouchAxes(axisX: aim.x, axisY: twoDimensional ? aim.y : 0)
         case .relative:
@@ -831,7 +835,7 @@ private struct SwipePad: View {
             .frame(height: 280)
             .contentShape(Rectangle())
             .overlay {
-                GameplayTouchSurface { phase, location, _ in
+                GameplayTouchSurface { phase, location, _, _ in
                     switch phase {
                     case .began:
                         coordinator.controlEdges([.press])
@@ -895,7 +899,7 @@ private struct PressActionButton: View {
             .scaleEffect(press.isPressed ? 0.97 : 1)
             .contentShape(Rectangle())
             .overlay {
-                GameplayTouchSurface { phase, _, _ in
+                GameplayTouchSurface { phase, _, _, _ in
                     if press.handle(phase) { onPress() }
                 }
             }

@@ -106,6 +106,10 @@ final class PartyBox_ControllerUITests: XCTestCase {
                 XCTAssertTrue(app.buttons["snake.direction.swipe.\(turn)"].exists)
             }
             XCTAssertFalse(element("snake.direction.up", in: app).exists)
+            for turn in ["up", "left", "down", "right"] {
+                app.buttons["snake.direction.swipe.\(turn)"].tap()
+                XCTAssertEqual(element("snake.direction.swipe", in: app).value as? String, turn)
+            }
             app.typeKey(.leftArrow, modifierFlags: [])
             XCTAssertEqual(element("snake.direction.swipe", in: app).value as? String, "left")
         case "last-light":
