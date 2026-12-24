@@ -75,8 +75,22 @@ struct PlaySurfaceInterpreter {
     private static let dragThreshold: CGFloat = 12
     private var steeringFinger: Int?
     private var dashedDuringStroke = false
-    private var edgeContacts: [Int: CGPoint] = [:]
-    private var interior: (finger: Int, origin: CGPoint, pressed: Bool)?
+    private struct EdgeContact {
+        let origin: CGPoint
+        let beganBesideThumb: Bool
+        var canTap: Bool
+        var travel: CGFloat = 0
+    }
+
+    private struct InteriorContact {
+        let finger: Int
+        let origin: CGPoint
+        var pressed: Bool
+        var precededPush = false
+    }
+
+    private var edgeContacts: [Int: EdgeContact] = [:]
+    private var interior: InteriorContact?
     private var directions: [Int: SwipeGestureInterpreter.DirectionTracker] = [:]
     private var heading = SwipeGestureInterpreter.HeadingTracker()
     private var lastLocation: CGPoint?
@@ -109,7 +123,10 @@ struct PlaySurfaceInterpreter {
                     directions[finger] = nil
                     return nil
                 }
-                let threshold: CGFloat = target == nil ? SwipeGestureInterpreter.turnThreshold : Self.dragThreshold
+                var threshold = SwipeGestureInterpreter.turnThreshold
+                if let target {
+                    threshold = TurnTarget.hit(point, in: bounds) == target ? Self.dragThreshold : 8
+                }
                 let turn = tracker.update(to: point, threshold: threshold)
                 directions[finger] = phase == .ended ? nil : tracker
                 if let turn {
@@ -157,67 +174,98 @@ struct PlaySurfaceInterpreter {
             }
             let atBezel = !bounds.insetBy(dx: 10, dy: 10).contains(point)
             if let thumb = interior, !atBezel {
+                if thumb.precededPush, steeringFinger != nil { return dash(button) }
                 let replacingTilt = steeringFinger != nil
                 startStroke(axis, finger: thumb.finger, origin: thumb.origin, area: area, bounds: bounds, current: current)
                 return dash(button, after: replacingTilt ? .axes(0, 0) : nil)
             }
             if atBezel {
                 if edgeContacts.isEmpty { dashedDuringStroke = false }
-                edgeContacts[finger] = point
-                // A bezel tap can press DASH without assigning either finger
-                // the stick. Leave both landings available for the first drag.
-                if !trackpad, interior != nil, button != nil {
-                    interior?.pressed = true
-                    return dash(button)
-                }
+                // A landing beside a waiting thumb may be a regrip. Only a
+                // tap that lifts before the thumb should trigger its action.
+                let besideThumb = steeringFinger == nil && interior != nil
+                edgeContacts[finger] = EdgeContact(origin: point, beganBesideThumb: besideThumb,
+                                                  canTap: besideThumb && button != nil)
                 return steeringFinger == nil ? nil : dash(button)
             }
-            if !edgeContacts.isEmpty, button == nil {
-                // Without a second-finger action the landing is unambiguously steering.
-                startStroke(axis, finger: finger, origin: point, area: area, bounds: bounds, current: current)
-                return trackpad ? nil : .axes(0, 0)
+            if !edgeContacts.isEmpty, button == nil, steeringFinger == nil {
+                edgeContacts.removeAll()
             }
             if !edgeContacts.isEmpty {
-                interior = (finger, point, steeringFinger != nil)
+                interior = InteriorContact(finger: finger, origin: point, pressed: steeringFinger != nil)
+                if button == nil { return .axes(0, 0) }
                 if steeringFinger != nil { return dash(button) }
                 return trackpad ? nil : .axes(0, 0)
             }
         } else if let thumb = interior, thumb.finger == finger {
-            let moved = hypot(point.x - thumb.origin.x, point.y - thumb.origin.y) >= 6
+            let threshold: CGFloat = steeringFinger == nil ? 6 : Self.dragThreshold
+            let moved = hypot(point.x - thumb.origin.x, point.y - thumb.origin.y) >= threshold
             if phase == .moved, !moved { return nil }
             interior = nil
+            if phase != .moved {
+                for id in edgeContacts.keys {
+                    edgeContacts[id]?.canTap = false
+                }
+            }
+            if button == nil, phase != .moved, let owner = steeringFinger, let location = stick.thumb {
+                return updateAxis(axis, finger: owner, phase: .moved, point: location,
+                                  area: area, current: current, physicalBounds: bounds)
+            }
             if phase == .ended, !moved, !thumb.pressed {
                 // A resting bezel contact alone doesn't turn a Swipe stop into DASH.
                 return trackpad ? .axes(0, 0) : dash(button)
             }
             guard phase == .moved else { return nil }
             startStroke(axis, finger: finger, origin: thumb.origin, area: area, bounds: bounds, current: current)
-        } else if let origin = edgeContacts[finger] {
+        } else if let contact = edgeContacts[finger] {
+            let origin = contact.origin
             let distance = hypot(point.x - origin.x, point.y - origin.y)
+            let travel = max(contact.travel, distance)
             if phase != .moved {
                 edgeContacts[finger] = nil
+                if phase == .ended, contact.canTap, steeringFinger != finger, travel < Self.dragThreshold {
+                    interior?.pressed = true
+                    return dash(button)
+                }
+                if button == nil, steeringFinger == finger, let thumb = interior {
+                    startStroke(axis, finger: thumb.finger, origin: thumb.origin,
+                                area: area, bounds: bounds, current: current)
+                    return nil
+                }
                 if trackpad, phase == .ended, edgeContacts.isEmpty, interior == nil,
-                   !dashedDuringStroke, distance < SwipeGestureInterpreter.headingThreshold {
+                   !dashedDuringStroke, travel < SwipeGestureInterpreter.headingThreshold {
                     return .axes(0, 0)
                 }
             } else if steeringFinger == finger {
-                if distance >= ThumbStickTracker.minimumTravel {
-                    edgeContacts.removeAll()
+                if button == nil, interior != nil {
+                    _ = stick.update(to: point, screen: area, physicalBounds: bounds)
+                    return nil
+                }
+                if distance >= Self.dragThreshold {
+                    edgeContacts = edgeContacts.filter { $0.key != finger && $0.value.canTap }
                     interior = nil
                 }
             } else {
-                // A short outward push is only unambiguous with no competing thumb.
-                if steeringFinger != nil || interior != nil {
-                    guard distance >= Self.dragThreshold else { return nil }
-                }
-                let threshold = trackpad ? SwipeGestureInterpreter.headingThreshold : ThumbStickTracker.minimumTravel
-                let short = distance < threshold
+                edgeContacts[finger]?.travel = travel
+                if let owner = steeringFinger, edgeContacts[owner] == nil { return nil }
+                let competing = steeringFinger != nil || interior != nil || contact.beganBesideThumb
+                let threshold = competing ? Self.dragThreshold : ThumbStickTracker.minimumTravel
+                let short = !trackpad && distance < threshold
                 if short {
-                    guard !trackpad,
-                          distance >= ThumbStickTracker.minimumPhysicalTravel,
-                          Self.reachesEdge(from: origin, to: point, in: bounds) else { return nil }
+                    // A competing thumb raises the minimum outward travel, but
+                    // it must remain reachable within the ten-point bezel.
+                    let minimum = competing ? 6 : ThumbStickTracker.minimumPhysicalTravel
+                    guard steeringFinger == nil,
+                          Self.reachesEdge(from: origin, to: point, in: bounds, minimum: minimum)
+                    else { return nil }
+                    edgeContacts[finger]?.canTap = false
+                    interior?.precededPush = true
+                    interior?.pressed = true
+                } else if trackpad {
+                    let takeover = competing ? SwipeGestureInterpreter.turnThreshold : SwipeGestureInterpreter.headingThreshold
+                    guard distance >= takeover else { return nil }
                 }
-                let pendingDash = interior?.pressed == false && button != nil
+                let pendingDash = interior?.pressed == false && !contact.beganBesideThumb && button != nil
                 startStroke(axis, finger: finger, origin: origin, area: area, bounds: bounds,
                             current: current, provisional: short)
                 let aim = updateAxis(axis, finger: finger, phase: .moved, point: point,
@@ -229,12 +277,14 @@ struct PlaySurfaceInterpreter {
                           area: area, current: current, physicalBounds: bounds)
     }
 
-    private static func reachesEdge(from start: CGPoint, to end: CGPoint, in bounds: CGRect) -> Bool {
+    private static func reachesEdge(
+        from start: CGPoint, to end: CGPoint, in bounds: CGRect, minimum: CGFloat
+    ) -> Bool {
         let margin = ThumbStickTracker.physicalMargin
-        func atEdge(_ p: CGPoint) -> Bool {
-            min(p.x - bounds.minX, bounds.maxX - p.x, p.y - bounds.minY, bounds.maxY - p.y) <= margin
-        }
-        return !atEdge(start) && atEdge(end)
+        return (end.x <= bounds.minX + margin && start.x - end.x >= minimum)
+            || (end.x >= bounds.maxX - margin && end.x - start.x >= minimum)
+            || (end.y <= bounds.minY + margin && start.y - end.y >= minimum)
+            || (end.y >= bounds.maxY - margin && end.y - start.y >= minimum)
     }
 
     private mutating func startStroke(
@@ -242,7 +292,8 @@ struct PlaySurfaceInterpreter {
         current: (x: Float, y: Float), provisional: Bool = false
     ) {
         if !provisional {
-            edgeContacts.removeAll()
+            // Preserve unresolved bezel taps when their thumb starts dragging.
+            edgeContacts = edgeContacts.filter { $0.key != finger && $0.value.canTap }
             interior = nil
         }
         steeringFinger = nil
@@ -272,6 +323,8 @@ struct PlaySurfaceInterpreter {
         }
         guard steeringFinger == finger else { return nil }
         if phase == .ended || phase == .cancelled {
+            // A bezel contact held longer than the steering stroke is a grip.
+            edgeContacts = edgeContacts.filter { !$0.value.canTap }
             steeringFinger = nil
             lastLocation = nil
             stick.end()
