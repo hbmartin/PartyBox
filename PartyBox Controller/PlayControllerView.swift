@@ -97,7 +97,7 @@ struct PlayControllerView: View {
             // reachable through accessibility activation and keyboard shortcuts.
             if modeUsesSurface {
                 GeometryReader { proxy in
-                    PlayTouchSurface { finger, phase, point, bounds, safeArea, timestamp in
+                    PlayTouchSurface(mode: mode) { finger, phase, point, bounds, safeArea, timestamp in
                         handle(finger, phase, point: point, bounds: bounds, safeArea: safeArea,
                                pad: padFrame(in: proxy.size), timestamp: timestamp)
                     }
