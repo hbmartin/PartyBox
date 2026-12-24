@@ -271,6 +271,15 @@ struct PlaySurfaceTests {
         #expect(send(&input, 1, .ended, 0) == nil)
     }
 
+    @Test func diagonalPushCanReachGlassBetweenTenAndTwelvePoints() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 4)
+        _ = send(&input, 2, .began)
+        _ = send(&input, 3, .began, 394)
+        #expect(send(&input, 3, .moved, 400, 112) == .axes(0.6, 0.8))
+        #expect(send(&input, 3, .ended, 400, 112) == .axes(0, 0))
+    }
+
     @Test func shortPushWithRestingThumbSurvivesDashDriftAndReplant() {
         var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
         _ = send(&input, 1, .began, 8)

@@ -241,26 +241,28 @@ struct PlaySurfaceInterpreter {
                     _ = stick.update(to: point, screen: area, physicalBounds: bounds)
                     return nil
                 }
-                if distance >= ThumbStickTracker.minimumTravel {
-                    edgeContacts.removeAll()
+                if distance >= Self.dragThreshold {
+                    edgeContacts = edgeContacts.filter { $0.key != finger && $0.value.canTap }
                     interior = nil
                 }
             } else {
                 edgeContacts[finger]?.travel = travel
                 if let owner = steeringFinger, edgeContacts[owner] == nil { return nil }
-                let threshold = trackpad ? SwipeGestureInterpreter.headingThreshold : ThumbStickTracker.minimumTravel
-                let short = distance < threshold
+                let competing = steeringFinger != nil || interior != nil || contact.beganBesideThumb
+                let threshold = competing ? Self.dragThreshold : ThumbStickTracker.minimumTravel
+                let short = !trackpad && distance < threshold
                 if short {
                     // A competing thumb raises the minimum outward travel, but
                     // it must remain reachable within the ten-point bezel.
-                    let minimum = interior == nil && !contact.beganBesideThumb ? ThumbStickTracker.minimumPhysicalTravel : 6
-                    guard !trackpad, steeringFinger == nil,
+                    let minimum = competing ? 6 : ThumbStickTracker.minimumPhysicalTravel
+                    guard steeringFinger == nil,
                           Self.reachesEdge(from: origin, to: point, in: bounds, minimum: minimum)
                     else { return nil }
+                    edgeContacts[finger]?.canTap = false
                     interior?.precededPush = true
                     interior?.pressed = true
-                } else if steeringFinger != nil || interior != nil || contact.beganBesideThumb {
-                    let takeover = trackpad ? SwipeGestureInterpreter.turnThreshold : Self.dragThreshold
+                } else if trackpad {
+                    let takeover = competing ? SwipeGestureInterpreter.turnThreshold : SwipeGestureInterpreter.headingThreshold
                     guard distance >= takeover else { return nil }
                 }
                 let pendingDash = interior?.pressed == false && !contact.beganBesideThumb && button != nil
