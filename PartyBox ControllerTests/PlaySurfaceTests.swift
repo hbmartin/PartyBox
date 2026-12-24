@@ -182,12 +182,13 @@ struct PlaySurfaceTests {
         #expect(send(&input, 4, .began) == .press("dash"))
     }
 
-    @Test func gripAndStationaryThumbStillAllowDash() {
+    @Test(arguments: [CGFloat(200), CGFloat(396)])
+    func gripAndStationaryThumbStillAllowDash(tapX: CGFloat) {
         var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
         _ = send(&input, 1, .began, 4)
         _ = send(&input, 2, .began)
-        #expect(send(&input, 3, .began, 200) == .press("dash"))
-        #expect(send(&input, 3, .ended, 200) == nil)
+        #expect(send(&input, 3, .began, tapX) == .press("dash"))
+        #expect(send(&input, 3, .ended, tapX) == nil)
         #expect(send(&input, 2, .moved, 160) == .axes(1, 0))
     }
 
