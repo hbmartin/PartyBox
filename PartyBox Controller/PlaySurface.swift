@@ -71,6 +71,8 @@ struct PlaySurfaceInterpreter {
     private(set) var stick = ThumbStickTracker()
     private(set) var edges: [ControlEdge] = []
     private var detector = ControlEdges()
+    // Allow a tap to roll slightly before treating it as a flick or takeover.
+    private static let dragThreshold: CGFloat = 12
     private var steeringFinger: Int?
     private var dashedDuringStroke = false
     private var edgeContacts: [Int: CGPoint] = [:]
@@ -107,14 +109,16 @@ struct PlaySurfaceInterpreter {
                     directions[finger] = nil
                     return nil
                 }
-                let threshold: CGFloat = target == nil ? SwipeGestureInterpreter.turnThreshold : 8
+                let threshold: CGFloat = target == nil ? SwipeGestureInterpreter.turnThreshold : Self.dragThreshold
                 let turn = tracker.update(to: point, threshold: threshold)
                 directions[finger] = phase == .ended ? nil : tracker
                 if let turn {
                     edges = [.direction]
                     return .turn(pad.id, turn)
                 }
-                if phase == .ended, let target, TurnTarget.hit(point, in: bounds) == target {
+                // Below the flick threshold, keep the original tap target even
+                // when a roll carries the finger just beyond its boundary.
+                if phase == .ended, let target {
                     edges = [.direction]
                     return .turn(pad.id, target.rawValue)
                 }
@@ -168,8 +172,10 @@ struct PlaySurfaceInterpreter {
                 }
                 return steeringFinger == nil ? nil : dash(button)
             }
-            if !edgeContacts.isEmpty, button == nil, steeringFinger == nil {
-                edgeContacts.removeAll()
+            if !edgeContacts.isEmpty, button == nil {
+                // Without a second-finger action the landing is unambiguously steering.
+                startStroke(axis, finger: finger, origin: point, area: area, bounds: bounds, current: current)
+                return trackpad ? nil : .axes(0, 0)
             }
             if !edgeContacts.isEmpty {
                 interior = (finger, point, steeringFinger != nil)
@@ -200,10 +206,14 @@ struct PlaySurfaceInterpreter {
                     interior = nil
                 }
             } else {
+                // A short outward push is only unambiguous with no competing thumb.
+                if steeringFinger != nil || interior != nil {
+                    guard distance >= Self.dragThreshold else { return nil }
+                }
                 let threshold = trackpad ? SwipeGestureInterpreter.headingThreshold : ThumbStickTracker.minimumTravel
                 let short = distance < threshold
                 if short {
-                    guard !trackpad, steeringFinger == nil,
+                    guard !trackpad,
                           distance >= ThumbStickTracker.minimumPhysicalTravel,
                           Self.reachesEdge(from: origin, to: point, in: bounds) else { return nil }
                 }
@@ -231,11 +241,7 @@ struct PlaySurfaceInterpreter {
         _ axis: AxisSurfaceComponent, finger: Int, origin: CGPoint, area: CGRect, bounds: CGRect,
         current: (x: Float, y: Float), provisional: Bool = false
     ) {
-        if provisional {
-            // The pending press is delivered with the first tilt, but a later
-            // drag still needs the thumb's original landing for takeover.
-            interior?.pressed = true
-        } else {
+        if !provisional {
             edgeContacts.removeAll()
             interior = nil
         }

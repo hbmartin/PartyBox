@@ -125,6 +125,19 @@ struct PlaySurfaceTests {
         }
     }
 
+    @Test func chevronTapToleratesRollAgainstTheArrow() {
+        var input = PlaySurfaceInterpreter(mode: .swipe(pad), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 200, 320)
+        #expect(send(&input, 1, .moved, 200, 328) == nil)
+        #expect(send(&input, 1, .ended, 200, 330) == .turn("pad", "up"))
+    }
+
+    @Test func chevronTapCanRollPastTargetBoundary() {
+        var input = PlaySurfaceInterpreter(mode: .swipe(pad), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 200, 300)
+        #expect(send(&input, 1, .ended, 200, 290) == .turn("pad", "up"))
+    }
+
     @Test func chevronFlickPrefersTravelOverThePrintedArrow() {
         var input = PlaySurfaceInterpreter(mode: .swipe(pad), trackpad: false, motion: false)
         _ = send(&input, 1, .began, 200, 320)
@@ -217,31 +230,50 @@ struct PlaySurfaceTests {
     @Test func oppositeBezelContactDoesNotPromoteAStationaryThumb() {
         var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
         _ = send(&input, 1, .began, 5)
-        _ = send(&input, 2, .began)
-        #expect(send(&input, 1, .moved, 0) == .steerAndPress(-1, 0, "dash"))
+        #expect(send(&input, 1, .moved, 0) == .axes(-1, 0))
+        #expect(send(&input, 2, .began) == .press("dash"))
         #expect(send(&input, 3, .began, 396) == .press("dash"))
         #expect(send(&input, 1, .moved, 0) == .axes(-1, 0))
         #expect(send(&input, 2, .moved, 160) == .axes(1, 0))
     }
 
     @Test func freshBezelDragCanSteerAfterShortPushEnds() {
-        for button in [nil, dash] {
-            var input = PlaySurfaceInterpreter(mode: .stick(stick, button), trackpad: false, motion: false)
-            _ = send(&input, 1, .began, 5)
-            _ = send(&input, 1, .moved, 0)
-            _ = send(&input, 2, .began)
-            _ = send(&input, 1, .ended, 0)
-            #expect(send(&input, 3, .began, 396) == (button == nil ? nil : .press("dash")))
-            #expect(send(&input, 3, .moved, 336) == .axes(-1, 0))
-            #expect(send(&input, 2, .ended) == nil)
-        }
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 5)
+        _ = send(&input, 1, .moved, 0)
+        _ = send(&input, 2, .began)
+        _ = send(&input, 1, .ended, 0)
+        #expect(send(&input, 3, .began, 396) == .press("dash"))
+        #expect(send(&input, 3, .moved, 336) == .axes(-1, 0))
+        #expect(send(&input, 2, .ended) == nil)
     }
 
-    @Test func earlierInteriorThumbCanTakeOverAfterShortPush() {
+    @Test func buttonlessThumbImmediatelyCentersShortPush() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, nil), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 5)
+        #expect(send(&input, 1, .moved, 0) == .axes(-1, 0))
+        #expect(send(&input, 2, .began) == .axes(0, 0))
+        #expect(send(&input, 1, .ended, 0) == nil)
+        #expect(send(&input, 2, .moved, 130) == .axes(0.5, 0))
+    }
+
+    @Test func rollingBezelDashPreservesShortPushUntilDeliberateDrag() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 5)
+        _ = send(&input, 1, .moved, 0)
+        #expect(send(&input, 2, .began, 396) == .press("dash"))
+        #expect(send(&input, 2, .moved, 386) == nil)
+        #expect(send(&input, 1, .moved, 0) == .axes(-1, 0))
+        #expect(send(&input, 2, .moved, 336) == .axes(-1, 0))
+        #expect(send(&input, 1, .ended, 0) == nil)
+    }
+
+    @Test func edgeDriftLeavesPendingThumbAtNeutral() {
         var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
         _ = send(&input, 1, .began, 5)
         _ = send(&input, 2, .began)
-        #expect(send(&input, 1, .moved, 0) == .steerAndPress(-1, 0, "dash"))
+        #expect(send(&input, 1, .moved, 0) == nil)
+        #expect(send(&input, 1, .moved, 0, 112) == nil)
         #expect(send(&input, 2, .moved, 160) == .axes(1, 0))
         #expect(send(&input, 1, .ended, 0) == nil)
         #expect(send(&input, 2, .ended, 160) == .axes(0, 0))
