@@ -224,8 +224,14 @@ struct PlaySurfaceInterpreter {
         _ axis: AxisSurfaceComponent, finger: Int, origin: CGPoint, area: CGRect, bounds: CGRect,
         current: (x: Float, y: Float), provisional: Bool = false
     ) {
-        if !provisional { edgeContacts.removeAll() }
-        interior = nil
+        if provisional {
+            // The pending press is delivered with the first tilt, but a later
+            // drag still needs the thumb's original landing for takeover.
+            interior?.pressed = true
+        } else {
+            edgeContacts.removeAll()
+            interior = nil
+        }
         steeringFinger = nil
         stick.end()
         _ = updateAxis(axis, finger: finger, phase: .began, point: origin,

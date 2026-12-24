@@ -202,6 +202,16 @@ struct PlaySurfaceTests {
         #expect(send(&input, 1, .moved, 0) == .axes(-1, 0))
     }
 
+    @Test func earlierInteriorThumbCanTakeOverAfterShortPush() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 5)
+        _ = send(&input, 2, .began)
+        #expect(send(&input, 1, .moved, 0) == .steerAndPress(-1, 0, "dash"))
+        #expect(send(&input, 2, .moved, 160) == .axes(1, 0))
+        #expect(send(&input, 1, .ended, 0) == nil)
+        #expect(send(&input, 2, .ended, 160) == .axes(0, 0))
+    }
+
     @Test func deliberateBezelDragCanReplaceShortPush() {
         for existing in [true, false] {
             var input = PlaySurfaceInterpreter(mode: .stick(stick, nil), trackpad: false, motion: false)
