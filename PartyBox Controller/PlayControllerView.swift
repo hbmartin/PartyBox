@@ -225,6 +225,7 @@ struct PlayControllerView: View {
             )
         }
         let output = interpreter?.handle(finger, phase, at: point, bounds: bounds, pad: pad, current: (x, y))
+        coordinator.controlEdges(interpreter?.edges ?? [])
         switch output {
         case .axes(let horizontal, let vertical):
             coordinator.setTouchAxes(axisX: horizontal, axisY: vertical)

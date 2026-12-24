@@ -45,6 +45,8 @@ struct PlaySurfaceInterpreter {
     let trackpad: Bool
     let motion: Bool
     private(set) var stick = ThumbStickTracker()
+    private(set) var edges: [ControlEdge] = []
+    private var detector = ControlEdges()
     private var steeringFinger: Int?
     private var directions: [Int: SwipeGestureInterpreter.DirectionTracker] = [:]
     private var heading = SwipeGestureInterpreter.HeadingTracker()
@@ -60,16 +62,19 @@ struct PlaySurfaceInterpreter {
         _ finger: Int, _ phase: GameplayTouchSurface.Phase, at point: CGPoint,
         bounds: CGRect, pad: CGRect, current: (x: Float, y: Float)
     ) -> Output? {
+        edges = []
         switch mode {
         case .arrows: return nil
         case .swipe(let pad):
             switch phase {
             case .began:
+                edges = [.press]
                 var tracker = SwipeGestureInterpreter.DirectionTracker()
                 _ = tracker.update(to: point)
                 directions[finger] = tracker
             case .moved:
                 if let direction = directions[finger]?.update(to: point) {
+                    edges = [.direction]
                     return .turn(pad.id, direction)
                 }
             case .ended, .cancelled: directions[finger] = nil
@@ -88,8 +93,9 @@ struct PlaySurfaceInterpreter {
         }
     }
 
-    private func press(_ button: ActionButtonComponent?) -> Output? {
+    private mutating func press(_ button: ActionButtonComponent?) -> Output? {
         guard case .game(let id) = button?.route else { return nil }
+        if case .stick = mode { edges = [.firmPress] } else { edges = [.press] }
         return .press(id)
     }
 
@@ -97,7 +103,12 @@ struct PlaySurfaceInterpreter {
         _ axis: AxisSurfaceComponent, finger: Int, phase: GameplayTouchSurface.Phase,
         point: CGPoint, area: CGRect, current: (x: Float, y: Float)
     ) -> Output? {
-        if phase == .began, steeringFinger == nil { steeringFinger = finger }
+        if phase == .began, steeringFinger == nil {
+            steeringFinger = finger
+            detector = ControlEdges()
+            edges = [.press]
+            if trackpad, case .place = mode { _ = detector.place(x: current.x, y: current.y) }
+        }
         guard steeringFinger == finger else { return nil }
         let behavior = AxisTouchBehavior(swipe: axis.swipe, swipeControlsEnabled: trackpad)
         if phase == .ended || phase == .cancelled {
@@ -114,19 +125,23 @@ struct PlaySurfaceInterpreter {
         switch behavior {
         case .thumbStick:
             let aim = stick.update(to: point, screen: area)
+            edges += detector.steer(x: aim.x, y: aim.y, trackpad: false)
             return .axes(aim.x, twoD ? aim.y : 0)
         case .heading:
             guard let aim = heading.update(to: point) else { return nil }
+            edges += detector.steer(x: aim.x, y: aim.y, trackpad: true)
             return twoD ? .axes(aim.x, aim.y) : .axes(aim.x >= 0 ? 1 : -1, 0)
         case .absolute:
             let x = AxisSurfaceGeometry.normalizedCoordinate(location: point.x - area.minX, extent: area.width)
             let y = AxisSurfaceGeometry.normalizedCoordinate(location: point.y - area.minY, extent: area.height)
+            edges += detector.place(x: x, y: twoD ? -y : 0)
             return .axes(x, twoD ? -y : 0)
         case .relative:
             defer { lastLocation = point }
             guard let previous = lastLocation else { return nil }
             let x = SwipeGestureInterpreter.relativeAxis(current: current.x, delta: point.x - previous.x, extent: area.width)
             let y = SwipeGestureInterpreter.relativeAxis(current: current.y, delta: previous.y - point.y, extent: area.height)
+            edges += detector.place(x: x, y: twoD ? y : 0)
             return .axes(x, twoD ? y : 0)
         }
     }

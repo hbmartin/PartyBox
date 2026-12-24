@@ -288,20 +288,25 @@ motion in PartyPad settings.
 - [ ] **CTRL-05 — Motion recalibration:** Rotate posture, recalibrate, and verify the new neutral takes
   effect immediately without changing player identity or connection state.
 - [ ] **CTRL-06 — Effects enabled:** Confirm light hit, heavy life-loss, elimination error, and win
-  success haptics on supported hardware. Brief result-color washes match the event.
-- [ ] **CTRL-07 — Effects disabled:** Disable effects in the gear menu. Haptics and color washes stop,
+  success haptics on supported hardware with Control ticks both on and off. Brief result-color washes match the event.
+- [ ] **CTRL-07 — Effects disabled:** Disable Haptics and screen cues in settings. Control ticks is disabled and all effects stop,
   while gameplay input and state updates continue.
 - [ ] **CTRL-08 — Latency badge:** Confirm the badge is readable, reports plausible round-trip time, and
   changes from green to orange at 50 ms or above under controlled impairment.
 - [ ] **CTRL-09 — Accessibility settings:** Check larger text, Bold Text, Increase Contrast, Reduce
   Motion, and VoiceOver on at least one iPhone. Critical actions must remain discoverable and usable.
 - [ ] **CTRL-10 — Thumb stick:** With the default touch style, play Bumper Brawl, Paint Rush, Hot Fuse,
-  and Cash Chase. Touching the pad does not steer until the thumb travels, and letting go stops steering
+  and Cash Chase. Touching anywhere does not steer until the thumb travels, and letting go stops steering
   (Bumper Brawl still glides on the ice). Reversing after a long drag responds at once. Start near each
-  edge of the pad and check that every direction still reaches full speed. Start near the screen edges too.
+  edge of the screen and check that every direction still reaches full speed.
 - [ ] **CTRL-11 — Eyes-free play:** Watch the TV and steer from the top and bottom of the phone.
   Swipe with two fingers independently in Snake Pit. Tap near each corner to FLAP. Confirm that
   bench, spectator and ballot controls still use the familiar layout.
+- [ ] **CTRL-12 — Control ticks on iPhone:** Feel a soft landing, distinct turns and a firmer DASH.
+  Reverse the stick through neutral for one center tap. Release silently. Reach full travel, back
+  off, and repeat. Cross each map midline, reverse, and try both paddle ends. Check rapid FLAPs,
+  arrow taps and swipe turns. Trackpad steering skips stick center and rim ticks. Tilt stays silent.
+  Switch Control ticks off, confirm game haptics remain, then relaunch to check persistence.
 
 ### Reconnection and lifecycle
 

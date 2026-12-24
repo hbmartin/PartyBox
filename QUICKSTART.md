@@ -508,17 +508,20 @@ While playing, check the top of each phone:
   network this should sit in the single digits to low tens. Orange during play means you have a Wi-Fi
   problem, not a code problem — see [latency troubleshooting](docs/TROUBLESHOOTING.md#97-play-is-laggy-or-the-latency-badge-is-orange).
 
-Haptics confirm the round trip is working end to end:
+**Control ticks** mark your inputs immediately. Turn them off in the corner menu under **Phone Effects**
+to feel only game events. Turning off **Haptics** silences both.
 
 | Event | What the phone does |
 |---|---|
+| Touch down, turn, FLAP or DASH | Soft press or turn tick, firmer for DASH |
+| Cross center or reach full travel | Half or full-strength rim tap |
 | Your paddle hits the ball | Light tap |
 | You lose a life | Heavy thud |
 | You're eliminated | Error buzz |
 | You win | Success double-tap |
 
 Some events also wash your phone briefly with your result color. These effects can be disabled from
-the gear menu; PartyBox never uses phone torches or phone speakers.
+the controller menu. PartyBox never uses phone torches or phone speakers.
 
 Also note: **a running match can't be exited early.** There's no quit button by design. Let it finish.
 

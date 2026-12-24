@@ -547,6 +547,7 @@ private struct ControllerComponentView: View {
         switch button.route {
         case .game(let actionID):
             let action = coordinator.gamePress(id: actionID, gameID: gameID)
+            coordinator.controlEdges([actionID == "bumper.dash" ? .firmPress : .press])
             Task { await coordinator.sendGameAction(action, gameID: gameID) }
         case .spectatorVote:
             Task { await coordinator.sendSpectator(.vote(button.id)) }
@@ -618,6 +619,7 @@ struct DirectionPad: View {
 
     private func directionButton(_ symbol: String, label: String, value: String) -> some View {
         Button {
+            coordinator.controlEdges([.press, .direction])
             Task { await coordinator.sendGameAction(id: component.id, value: .choice(value), gameID: gameID) }
         } label: {
             VStack(spacing: 3) {
@@ -638,6 +640,7 @@ private struct AxisSurface: View {
     @State private var lastLocation: CGPoint?
     @State private var heading = SwipeGestureInterpreter.HeadingTracker()
     @State private var stick = ThumbStickTracker()
+    @State private var detector = ControlEdges()
 
     private var behavior: AxisTouchBehavior {
         .init(swipe: component.swipe, swipeControlsEnabled: coordinator.swipeControlsEnabled)
@@ -684,6 +687,11 @@ private struct AxisSurface: View {
                             lastLocation = nil
                             _ = heading.end()
                             stick.end()
+                            detector = ControlEdges()
+                            coordinator.controlEdges([.press])
+                            if behavior == .relative {
+                                _ = detector.place(x: coordinator.client.inputAxisX, y: coordinator.client.inputAxisY)
+                            }
                             updateAxes(at: location, screen: screen, width: width, height: height)
                         case .moved:
                             updateAxes(at: location, screen: screen, width: width, height: height)
@@ -738,9 +746,11 @@ private struct AxisSurface: View {
             let x = AxisSurfaceGeometry.normalizedCoordinate(location: location.x, extent: width)
             let y = twoDimensional
                 ? -AxisSurfaceGeometry.normalizedCoordinate(location: location.y, extent: height) : 0
+            coordinator.controlEdges(detector.place(x: x, y: y))
             coordinator.setTouchAxes(axisX: x, axisY: y)
         case .thumbStick:
             let aim = stick.update(to: location, screen: screen)
+            coordinator.controlEdges(detector.steer(x: aim.x, y: aim.y, trackpad: false))
             coordinator.setTouchAxes(axisX: aim.x, axisY: twoDimensional ? aim.y : 0)
         case .relative:
             defer { lastLocation = location }
@@ -751,9 +761,11 @@ private struct AxisSurface: View {
             let y = twoDimensional ? SwipeGestureInterpreter.relativeAxis(
                 current: coordinator.client.inputAxisY, delta: previous.y - location.y, extent: height
             ) : 0
+            coordinator.controlEdges(detector.place(x: x, y: y))
             coordinator.setTouchAxes(axisX: x, axisY: y)
         case .heading:
             guard let aim = heading.update(to: location) else { return }
+            coordinator.controlEdges(detector.steer(x: aim.x, y: aim.y, trackpad: true))
             if twoDimensional {
                 coordinator.setTouchAxes(axisX: aim.x, axisY: aim.y)
             } else {
@@ -802,10 +814,12 @@ private struct SwipePad: View {
                 GameplayTouchSurface { phase, location, _ in
                     switch phase {
                     case .began:
+                        coordinator.controlEdges([.press])
                         tracker.end()
                         _ = tracker.update(to: location)
                     case .moved:
                         guard let direction = tracker.update(to: location) else { return }
+                        coordinator.controlEdges([.direction])
                         shownDirection = direction
                         Task { await coordinator.sendGameAction(id: component.id, value: .choice(direction), gameID: gameID) }
                     case .ended, .cancelled:
@@ -819,6 +833,7 @@ private struct SwipePad: View {
             .accessibilityActions {
                 ForEach(["up", "down", "left", "right"], id: \.self) { direction in
                     Button(direction.capitalized) {
+                        coordinator.controlEdges([.direction])
                         shownDirection = direction
                         Task { await coordinator.sendGameAction(id: component.id, value: .choice(direction), gameID: gameID) }
                     }
@@ -1184,6 +1199,8 @@ private struct ControllerSettingsView: View {
                 Section("PHONE EFFECTS") {
                     Toggle("Screen color cues", isOn: $coordinator.deviceEffectsEnabled)
                     Toggle("Haptics", isOn: $coordinator.hapticsEnabled)
+                    Toggle("Control ticks", isOn: $coordinator.controlTicksEnabled)
+                        .disabled(!coordinator.hapticsEnabled)
                     Text("Cues are brief and gentle. PartyBox never uses the torch or phone speakers.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
