@@ -152,10 +152,7 @@ struct PlaySurfaceInterpreter {
                 return dash(button)
             }
             let atBezel = !bounds.insetBy(dx: 10, dy: 10).contains(point)
-            // A pending Touch thumb can use either edge to DASH. Once tilted,
-            // a new bezel contact must leave the existing steering owner intact.
-            let canPromoteThumb = !atBezel || (!trackpad && steeringFinger == nil)
-            if let thumb = interior, canPromoteThumb {
+            if let thumb = interior, !atBezel {
                 let replacingTilt = steeringFinger != nil
                 startStroke(axis, finger: thumb.finger, origin: thumb.origin, area: area, bounds: bounds, current: current)
                 return dash(button, after: replacingTilt ? .axes(0, 0) : nil)
@@ -163,6 +160,12 @@ struct PlaySurfaceInterpreter {
             if atBezel {
                 if edgeContacts.isEmpty { dashedDuringStroke = false }
                 edgeContacts[finger] = point
+                // A bezel tap can press DASH without assigning either finger
+                // the stick. Leave both landings available for the first drag.
+                if !trackpad, interior != nil, button != nil {
+                    interior?.pressed = true
+                    return dash(button)
+                }
                 return steeringFinger == nil ? nil : dash(button)
             }
             if !edgeContacts.isEmpty, button == nil, steeringFinger == nil {
