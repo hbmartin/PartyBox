@@ -616,16 +616,16 @@ struct DirectionPad: View {
         VStack(spacing: 10) {
             HStack {
                 Spacer()
-                directionButton("arrow.up", label: component.upLabel, value: "up")
+                directionButton("arrow.up", label: component.upLabel, value: "up", key: .upArrow)
                 Spacer()
             }
             HStack(spacing: 54) {
-                directionButton("arrow.left", label: component.leftLabel, value: "left")
-                directionButton("arrow.right", label: component.rightLabel, value: "right")
+                directionButton("arrow.left", label: component.leftLabel, value: "left", key: .leftArrow)
+                directionButton("arrow.right", label: component.rightLabel, value: "right", key: .rightArrow)
             }
             HStack {
                 Spacer()
-                directionButton("arrow.down", label: component.downLabel, value: "down")
+                directionButton("arrow.down", label: component.downLabel, value: "down", key: .downArrow)
                 Spacer()
             }
             Text(component.instruction)
@@ -636,7 +636,7 @@ struct DirectionPad: View {
         .accessibilityIdentifier(component.id)
     }
 
-    private func directionButton(_ symbol: String, label: String, value: String) -> some View {
+    private func directionButton(_ symbol: String, label: String, value: String, key: KeyEquivalent) -> some View {
         Button {
             coordinator.controlEdges([.press, .direction])
             Task { await coordinator.sendGameAction(id: component.id, value: .choice(value), gameID: gameID) }
@@ -648,6 +648,7 @@ struct DirectionPad: View {
             .frame(width: 82, height: 64)
         }
         .buttonStyle(ArcadeButtonStyle(color: accent))
+        .keyboardShortcut(key, modifiers: [])
         .accessibilityIdentifier("\(component.id).\(value)")
     }
 }
