@@ -10,7 +10,7 @@ struct GameplayTouchSurface: UIViewRepresentable {
     var enabled = true
     /// Receives the phase, the touch location, and the window the touch can travel
     /// in. Both are in the surface's coordinates.
-    let handle: (Phase, CGPoint, CGRect?) -> Void
+    let handle: (Phase, CGPoint, CGRect?, CGRect?) -> Void
 
     func makeUIView(context: Context) -> TouchView {
         let view = TouchView()
@@ -26,14 +26,15 @@ struct GameplayTouchSurface: UIViewRepresentable {
     }
 
     final class TouchView: UIView {
-        var handle: ((Phase, CGPoint, CGRect?) -> Void)?
+        var handle: ((Phase, CGPoint, CGRect?, CGRect?) -> Void)?
 
         @objc func receive(_ recognizer: UIGestureRecognizer) {
+            let physicalBounds = window.map { convert($0.bounds, from: $0) }
             switch recognizer.state {
-            case .began: handle?(.began, recognizer.location(in: self), windowArea)
-            case .changed: handle?(.moved, recognizer.location(in: self), windowArea)
-            case .ended: handle?(.ended, recognizer.location(in: self), windowArea)
-            case .cancelled: handle?(.cancelled, .zero, windowArea)
+            case .began: handle?(.began, recognizer.location(in: self), windowArea, physicalBounds)
+            case .changed: handle?(.moved, recognizer.location(in: self), windowArea, physicalBounds)
+            case .ended: handle?(.ended, recognizer.location(in: self), windowArea, physicalBounds)
+            case .cancelled: handle?(.cancelled, .zero, windowArea, physicalBounds)
             default: break
             }
         }
