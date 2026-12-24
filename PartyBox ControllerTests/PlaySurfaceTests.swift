@@ -158,6 +158,15 @@ struct PlaySurfaceTests {
         #expect(send(&input, 2, .moved, 160) == .axes(1, 0))
     }
 
+    @Test func gripDriftToPhysicalEdgeDoesNotLockOutThumb() {
+        var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 2)
+        _ = send(&input, 1, .moved, 0)
+        #expect(send(&input, 2, .began) == .axes(0, 0))
+        #expect(send(&input, 2, .moved, 160) == .axes(1, 0))
+        #expect(send(&input, 1, .ended, 0) == nil)
+    }
+
     @Test func shortOutwardDragCanReachFullStrength() {
         var input = PlaySurfaceInterpreter(mode: .stick(stick, dash), trackpad: false, motion: false)
         _ = send(&input, 1, .began, 5)

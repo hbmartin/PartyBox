@@ -118,7 +118,7 @@ struct PlaySurfaceInterpreter {
             return phase == .began ? press(button) : nil
         case .stick(let axis, let button):
             if motion { return phase == .began ? press(button) : nil }
-            if phase == .began, steeringFinger != nil {
+            if phase == .began, let owner = steeringFinger, edgeContacts[owner] == nil {
                 dashedDuringStroke = button != nil
                 return press(button)
             }
@@ -149,6 +149,12 @@ struct PlaySurfaceInterpreter {
                 edgeContacts[finger] = point
                 return nil
             }
+            // A short outward drag can reach full speed without proving this
+            // is the player's thumb. Let an interior touch take precedence.
+            if let owner = steeringFinger, edgeContacts[owner] != nil {
+                steeringFinger = nil
+                stick.end()
+            }
             // A further tap disambiguates a stationary interior thumb from the grip.
             if let thumb = possibleDash {
                 possibleDash = nil
@@ -177,7 +183,9 @@ struct PlaySurfaceInterpreter {
         } else if let origin = edgeContacts[finger] {
             guard phase == .moved else {
                 edgeContacts[finger] = nil
-                return nil
+                guard steeringFinger == finger else { return nil }
+                return updateAxis(axis, finger: finger, phase: phase, point: point,
+                                  area: area, current: current, physicalBounds: bounds)
             }
             let distance = hypot(point.x - origin.x, point.y - origin.y)
             let margin = ThumbStickTracker.physicalMargin
@@ -185,9 +193,16 @@ struct PlaySurfaceInterpreter {
                 min(p.x - bounds.minX, bounds.maxX - p.x, p.y - bounds.minY, bounds.maxY - p.y) <= margin
             }
             let reachedEdge = !trackpad && atEdge(point) && !atEdge(origin)
-            guard distance >= ThumbStickTracker.minimumTravel || reachedEdge else { return nil }
-            landing = origin
-            edgeContacts.removeAll()
+            if distance >= ThumbStickTracker.minimumTravel {
+                edgeContacts.removeAll()
+            } else if !reachedEdge && steeringFinger != finger {
+                return nil
+            }
+            if steeringFinger != finger {
+                stick.end()
+                steeringFinger = nil
+                landing = origin
+            }
         }
 
         if let landing {
