@@ -106,7 +106,7 @@ struct PlaySurfaceInterpreter {
 
     private var edgeContacts: [Int: EdgeContact] = [:]
     private var interior: InteriorContact?
-    private var directions: [Int: SwipeGestureInterpreter.DirectionTracker] = [:]
+    private var directions: [Int: (tracker: SwipeGestureInterpreter.DirectionTracker, landed: Double)] = [:]
     private var heading = SwipeGestureInterpreter.HeadingTracker()
     private var lastLocation: CGPoint?
 
@@ -130,11 +130,11 @@ struct PlaySurfaceInterpreter {
                 edges = [.press]
                 var tracker = SwipeGestureInterpreter.DirectionTracker()
                 _ = tracker.update(to: point)
-                directions[finger] = tracker
+                directions[finger] = (tracker, timestamp)
             case .moved, .ended:
-                guard var tracker = directions[finger], let start = tracker.anchor else { return nil }
+                guard var contact = directions[finger], let start = contact.tracker.anchor else { return nil }
                 // A chevron is a tap target only until the finger starts a flick.
-                let target = tracker.lastDirection == nil ? TurnTarget.hit(start, in: bounds) : nil
+                let target = contact.tracker.lastDirection == nil ? TurnTarget.hit(start, in: bounds) : nil
                 if phase == .ended, target == nil {
                     directions[finger] = nil
                     return nil
@@ -142,10 +142,12 @@ struct PlaySurfaceInterpreter {
                 var threshold = SwipeGestureInterpreter.turnThreshold
                 if let target {
                     let exited = TurnTarget.hit(point, in: bounds) != target
-                    threshold = exited ? 9 : Self.dragThreshold
+                    // Only a quick flick gets the shorter threshold across a target edge.
+                    let quick = timestamp - contact.landed <= Self.tapDuration
+                    threshold = exited && quick ? 9 : Self.dragThreshold
                 }
-                let turn = tracker.update(to: point, threshold: threshold)
-                directions[finger] = phase == .ended ? nil : tracker
+                let turn = contact.tracker.update(to: point, threshold: threshold)
+                directions[finger] = phase == .ended ? nil : contact
                 if let turn {
                     edges = [.direction]
                     return .turn(pad.id, turn)
