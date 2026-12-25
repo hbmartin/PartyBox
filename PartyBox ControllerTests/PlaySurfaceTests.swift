@@ -304,11 +304,26 @@ struct PlaySurfaceTests {
         #expect(send(&input, 1, .moved, 5) == .axes(0, 0))
     }
 
-    @Test(arguments: [0.05, 0.2])
+    @Test(arguments: [0.05, 0.2, 0.25])
     func shortChevronFlickLeavingTargetFollowsTravel(duration: Double) {
         var input = PlaySurfaceInterpreter(mode: .swipe(pad), trackpad: false, motion: false)
         _ = send(&input, 1, .began, 200, 340)
         #expect(send(&input, 1, .ended, 200, 349, at: duration) == .turn("pad", "down"))
+    }
+
+    @Test(arguments: [9, 10, 11] as [CGFloat])
+    func slowChevronRollKeepsPrintedDirection(travel: CGFloat) {
+        var input = PlaySurfaceInterpreter(mode: .swipe(pad), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 200, 340, at: 1)
+        #expect(send(&input, 1, .moved, 200, 340 + travel, at: 1.3) == nil)
+        #expect(send(&input, 1, .ended, 200, 340 + travel, at: 1.4) == .turn("pad", "up"))
+    }
+
+    @Test func slowChevronDragStillTurnsAtTwelvePoints() {
+        var input = PlaySurfaceInterpreter(mode: .swipe(pad), trackpad: false, motion: false)
+        _ = send(&input, 1, .began, 200, 340)
+        #expect(send(&input, 1, .moved, 200, 352, at: 0.4) == .turn("pad", "down"))
+        #expect(send(&input, 1, .ended, 200, 352, at: 0.5) == nil)
     }
 
     @Test(arguments: [0.1, 0.5])
